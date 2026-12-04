@@ -1951,8 +1951,9 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     sg->uu_per_rev = sg->joint ? 0.0 : tp->uu_per_rev;
     sg->sync_angle = sg->sync == TC_SYNC_POSITION ? tp->spindle.pending_offset : 0.0;
     sg->vreq = tpnMin(vel, ini_maxvel > 0.0 ? ini_maxvel : vel);
-    if (sg->vreq <= 0.0 || (sg->sync == TC_SYNC_POSITION && ini_maxvel > 0.0)) {
-        /* the spindle sets the speed of a position synchronized move */
+    if (sg->vreq <= 0.0 || (sg->sync != TC_SYNC_NONE && ini_maxvel > 0.0)) {
+        /* the spindle sets the speed of a synchronized move; under G95
+         * canon's vel is the feed per revolution, not a speed */
         sg->vreq = ini_maxvel;
     }
     /* the max velocity slider caps the length canon measures, which is
