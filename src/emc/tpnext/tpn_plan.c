@@ -660,10 +660,66 @@ static double blendDevAt(tpn_seg const *prev, tpn_seg const *sg, tpn_blend const
     return tpnMin(d, tpnGeomDist(first_prev ? &sg->geom : &prev->geom, &p, w));
 }
 
+/* Weighted distance of the blend point at sigma from the corner. */
+static double blendCornerAt(tpn_blend const *b, double sigma, tpn_vec const *c,
+        tpn_vec const *w)
+{
+    tpn_vec p;
+    double d2 = 0.0;
+    int i;
+    tpnBlendEval(b, sigma, &p, 0);
+    for (i = 0; i < TPN_NAX; i++) {
+        double d = w->v[i] * (p.v[i] - c->v[i]);
+        d2 += d * d;
+    }
+    return sqrt(d2);
+}
+
+/* How far the blend passes from the programmed corner, weighted as
+ * blendDeviation(): G64 P bounds the distance from the corner point, as
+ * tpmod and Fanuc take it, which also catches a reversal the blend runs
+ * short of along the line. Sampled, then refined around the nearest
+ * sample. */
+static double blendCornerReach(tpn_seg const *prev, tpn_blend const *b, tpn_vec const *w)
+{
+    tpn_vec const *c = &prev->geom.p1;
+    double best = TPN_BIG, h = b->H / TPN_DEV_SAMPLES;
+    int k, kmin = 0;
+    for (k = 0; k <= TPN_DEV_SAMPLES; k++) {
+        double d = blendCornerAt(b, h * k, c, w);
+        if (d < best) {
+            best = d;
+            kmin = k;
+        }
+    }
+    double const g = 0.6180339887498949;
+    double lo = h * tpnMax(0, kmin - 1), hi = h * tpnMin(TPN_DEV_SAMPLES, kmin + 1);
+    double m1 = hi - g * (hi - lo), m2 = lo + g * (hi - lo);
+    double d1 = blendCornerAt(b, m1, c, w);
+    double d2 = blendCornerAt(b, m2, c, w);
+    for (k = 0; k < TPN_DEV_REFINE; k++) {
+        if (d1 < d2) {
+            hi = m2;
+            m2 = m1;
+            d2 = d1;
+            m1 = hi - g * (hi - lo);
+            d1 = blendCornerAt(b, m1, c, w);
+        } else {
+            lo = m1;
+            m1 = m2;
+            d1 = d2;
+            m2 = lo + g * (hi - lo);
+            d2 = blendCornerAt(b, m2, c, w);
+        }
+    }
+    return tpnMin(best, tpnMin(d1, d2));
+}
+
 /* Largest distance of the blend from the programmed path, the linear
  * axes in units of G64 P and the angular ones in units of their own
  * tolerance, so a value up to 1 keeps every blend point within both of
- * one point of the path. Sampled, then refined around the worst sample. */
+ * one point of the path, and the corner within both of the blend.
+ * Sampled, then refined around the worst sample. */
 static double blendDeviation(tpn_seg const *prev, tpn_seg const *sg, tpn_blend const *b,
         tpn_vec const *w)
 {
@@ -697,7 +753,7 @@ static double blendDeviation(tpn_seg const *prev, tpn_seg const *sg, tpn_blend c
             d2 = blendDevAt(prev, sg, b, m2, w, -1.0);
         }
     }
-    return tpnMax(dev, tpnMax(d1, d2));
+    return tpnMax(tpnMax(dev, tpnMax(d1, d2)), blendCornerReach(prev, b, w));
 }
 
 /* ---------------------------------------------------------------- joints
