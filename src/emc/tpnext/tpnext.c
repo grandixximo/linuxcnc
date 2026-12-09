@@ -578,7 +578,6 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
         double vlimit_scale, const double *warp, const double *steer,
         unsigned char enables, char atspeed, int indexer_jnum, struct state_tag_t tag)
 {
-    (void)steer;
     (void)acc;
     (void)ini_maxjerk;
     unsigned shape = takeShape();
@@ -590,6 +589,7 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
     }
     tpn_seg *sg = newSlot();
     sg->joint = 0;
+    sg->steer_n = 0;
     if (tpnLineInit(&sg->geom, &tp->goalPos, &end)) {
         return TP_ERR_ZERO_LENGTH;
     }
@@ -599,6 +599,19 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
     if (warp && warp[2] > 0.0 && warp[1] > warp[0] && tp->synchronized == TC_SYNC_NONE
             && warp[0] > -0.5 * M_PI && warp[1] < 0.5 * M_PI) {
         tpnLineWarp(&sg->geom, warp[0], warp[1], warp[2]);
+    } else if (steer && tp->synchronized == TC_SYNC_NONE && tpn.kins.forward) {
+        /* steered through a pole: the joints, their start, their end */
+        int i;
+        for (i = 0; i < EMCMOT_STEER_JOINTS; i++) {
+            int j = (int)steer[i];
+            if (j < 0 || j >= TPN_NJ) {
+                break;
+            }
+            sg->steer_joint[i] = j;
+            sg->steer_from[i] = steer[EMCMOT_STEER_JOINTS + i];
+            sg->steer_to[i] = steer[2 * EMCMOT_STEER_JOINTS + i];
+            sg->steer_n = i + 1;
+        }
     } else {
         applyShape(&sg->geom, shape);
     }
@@ -627,6 +640,7 @@ int tpAddCircle(TP_STRUCT * const tp, EmcPose end, PmCartesian center,
     }
     tpn_seg *sg = newSlot();
     sg->joint = 0;
+    sg->steer_n = 0;
     if (tpnArcInit(&sg->geom, &tp->goalPos, &end, &center, &normal, turn)) {
         return TP_ERR_ZERO_LENGTH;
     }
@@ -658,6 +672,7 @@ int tpAddRigidTap(TP_STRUCT * const tp, EmcPose end, double vel, double ini_maxv
     }
     tpn_seg *sg = newSlot();
     sg->joint = 0;
+    sg->steer_n = 0;
     /* only XYZ move */
     EmcPose bottom = tp->goalPos;
     bottom.tran = end.tran;
@@ -1161,6 +1176,13 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
             tp->currentPos = tpn.emcmotStatus->carte_pos_cmd;
         }
         tpn.jend_valid = jhold;
+        if (seg(0)->steer_n && seg(0)->active) {
+            /* stopped inside a line steered through a pole: the tool
+             * points where the steered joints put it, off the line's own
+             * pose, and the planner stays there, so that the servo
+             * thread's inverse, seeded from those joints, keeps them */
+            tp->currentPos = tpn.emcmotStatus->carte_pos_cmd;
+        }
         queueReset(tp);
         statusIdle(tp);
         tp->reverse_run = TC_DIR_FORWARD;
@@ -1239,12 +1261,27 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
     return TP_ERR_OK;
 }
 
+/* The joints a line steered through a pole puts where they are now, as
+ * tp: how many, 0 when the move at the head of the queue is no such line */
 int tpGetSteer(TP_STRUCT const * const tp, int * const joint, double * const at)
 {
-    (void)tp;
-    (void)joint;
-    (void)at;
-    return 0;
+    tpn_seg const *sg;
+    double f;
+    int i;
+    if (!tp || !joint || !at || tpn.q_len == 0) {
+        return 0;
+    }
+    sg = seg(0);
+    if (!sg->steer_n) {
+        return 0;
+    }
+    f = sg->geom.L > 0.0 ? (tpn.cur_s - sg->S0) / sg->geom.L : 1.0;
+    f = tpnMin(tpnMax(f, 0.0), 1.0);
+    for (i = 0; i < sg->steer_n; i++) {
+        joint[i] = sg->steer_joint[i];
+        at[i] = sg->steer_from[i] + f * (sg->steer_to[i] - sg->steer_from[i]);
+    }
+    return sg->steer_n;
 }
 
 /* ------------------------------------------------------------ module */

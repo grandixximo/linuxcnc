@@ -314,6 +314,13 @@ static int tp_kins_jacobian(double const *jpos, EmcPose const *pos, double jac[]
     return 0;
 }
 
+static int tp_kins_forward(double const *jpos, EmcPose *pos)
+{
+    KINEMATICS_INVERSE_FLAGS i = iflags;
+    KINEMATICS_FORWARD_FLAGS f = fflags;
+    return kinematicsForward(jpos, pos, &f, &i);
+}
+
 static void tp_kins_joint_pos(double *jpos)
 {
     int n;
@@ -327,7 +334,7 @@ static double tp_joint_jerk_limit(int n) { return joints[n].jerk_limit; }
 static const tp_kins_t tp_kins = {
     tp_kins_identity, tp_kins_joints, tp_kins_inverse, tp_kins_jacobian,
     tp_kins_joint_pos, tp_joint_vel_limit, tp_joint_acc_limit, tp_joint_jerk_limit,
-    motPlannedJoints,
+    motPlannedJoints, tp_kins_forward,
 };
 
 static int module_intfc() {

@@ -891,6 +891,8 @@ static struct {
     /* where a joint's rate peaks between the points, and the joint */
     double peak[TPN_JPEAK_MAX];
     int peak_j[TPN_JPEAK_MAX], npeak;
+    /* the move sampled, when it is steered through a pole */
+    tpn_seg const *steer;
 } jp;
 
 static void jpAdd(double u, double const *qd, double const *q, double J[][TPN_NAX],
@@ -929,6 +931,26 @@ static int inverseAt(tpn_geom const *g, double u, double *q)
     EmcPose pose;
     tpnGeomEval(g, u, &p, 0, 0);
     tpnPoseFromVec(&pose, &p);
+    if (jp.steer) {
+        /* the tip on the line, the tool where the steered joints point
+         * it, as motion runs it */
+        tpn_seg const *sg = jp.steer;
+        double qs[TP_KINS_MAX_JOINTS], f = g->L > 0.0 ? u / g->L : 1.0;
+        EmcPose dir;
+        int i;
+        for (i = 0; i < TPN_NJ; i++) {
+            qs[i] = q[i];
+        }
+        for (i = 0; i < sg->steer_n; i++) {
+            qs[sg->steer_joint[i]] = sg->steer_from[i] + f * (sg->steer_to[i] - sg->steer_from[i]);
+        }
+        if (tpn.kins.forward(qs, &dir) != 0) {
+            return -1;
+        }
+        pose.a = dir.a;
+        pose.b = dir.b;
+        pose.c = dir.c;
+    }
     return tpn.kins.inverse(&pose, q);
 }
 
@@ -1413,6 +1435,7 @@ static int jointSample(tpn_seg const *sg, double vmax, int path, tpn_jb *jb, tpn
     int n = tpn.jl.n, K, k, j, a;
     int warped = tpnWarped(g);
     int seeded = tpn.jseed_valid && tpn.q_len > 0;
+    jp.steer = sg->steer_n ? sg : 0;
 
     for (a = 0; a < TPN_NAX; a++) {
         if (tpn.ang_mask & (1u << a)) {
@@ -1479,8 +1502,8 @@ static int jointSample(tpn_seg const *sg, double vmax, int path, tpn_jb *jb, tpn
                 }
             }
             /* the Jacobian only for the blends at the ends, which a line
-             * run by the angle of a swing has none of */
-            if (!warped && (k < 3 || k >= K - 2)) {
+             * run by the angle of a swing or steered has none of */
+            if (!warped && !jp.steer && (k < 3 || k >= K - 2)) {
                 if (k == 0 && seeded && tpn.jtail.valid) {
                     for (j = 0; j < n; j++) {
                         for (a = 0; a < TPN_NAX; a++) {
@@ -1655,7 +1678,7 @@ static int jointSample(tpn_seg const *sg, double vmax, int path, tpn_jb *jb, tpn
 static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp, int *nint,
         double *u_int, double *hin, double *hout, tpn_jend *tail, double *qend)
 {
-    int path = tpnWarped(&sg->geom), r;
+    int path = tpnWarped(&sg->geom) || sg->steer_n, r;
     jp.npeak = 0;
     do {
         /* again along the path if the Jacobian is in doubt, or through a
@@ -2116,8 +2139,9 @@ static void joinBlend(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
         stop = 1;
     }
     *hard = stop;
-    if (tpnWarped(&prev->geom) || tpnWarped(&sg->geom)) {
-        /* a line run by the angle of a swing blends with nothing */
+    if (tpnWarped(&prev->geom) || tpnWarped(&sg->geom) || prev->steer_n || sg->steer_n) {
+        /* a line run by the angle of a swing, or steered through a pole,
+         * blends with nothing */
         sg->stop_in = 1;
         return;
     }
@@ -2312,12 +2336,13 @@ static void joinBlend(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
 /* Two moves that meet with one tangent at one rate need no blend to run
  * on into one another, as the pieces canon cuts a line into beside a pole
  * do: where there is none, for a line run by the angle of a swing or for
- * want of room, they do not stop there either. */
+ * want of room, they do not stop there either. A line steered through a
+ * pole stops at both ends. */
 static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg)
 {
     int hard;
     joinBlend(tp, ax, prev, sg, &hard);
-    if (sg->stop_in && !hard && runsOn(prev, sg)) {
+    if (sg->stop_in && !hard && !prev->steer_n && !sg->steer_n && runsOn(prev, sg)) {
         sg->stop_in = 0;
     }
 }

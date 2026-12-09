@@ -202,6 +202,13 @@ typedef struct {
     EmcPose jp0, jp1;
     double jnow[TPN_NJ];
     int jnow_valid;
+    /* A line steered through a pole, steer_n > 0: the steer_n joints in
+     * steer_joint go straight from steer_from to steer_to with the share
+     * of the line, motion points the tool where they put it and solves
+     * the tip on the line. It stops at both ends. */
+    int steer_n;
+    int steer_joint[EMCMOT_STEER_JOINTS];
+    double steer_from[EMCMOT_STEER_JOINTS], steer_to[EMCMOT_STEER_JOINTS];
 } tpn_seg;
 
 /* geometry */
