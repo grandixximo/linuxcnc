@@ -57,7 +57,7 @@ int tpAddRigidTap(TP_STRUCT * const tp,
         struct state_tag_t tag);
 int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
 	      double vel, double ini_maxvel, double acc, double ini_maxjerk,
-              double vlimit_scale, unsigned char enables,
+              double vlimit_scale, const double *warp, unsigned char enables,
 	      char atspeed, int indexrotary, struct state_tag_t tag);
 int tpAddCircle(TP_STRUCT * const tp, EmcPose end, PmCartesian center,
 		PmCartesian normal, int turn, int canon_motion_type, double vel,
@@ -69,8 +69,13 @@ int tpGetGoalPos(TP_STRUCT const * const tp, EmcPose * const pos);
 int tpAddJointLine(TP_STRUCT * const tp, const double *start, const double *end,
         int num_joints, EmcPose world_end, int canon_motion_type,
         double vel, double ini_maxvel, double acc, double ini_maxjerk,
-        unsigned char enables, struct state_tag_t tag);
+        double seconds, unsigned char enables, struct state_tag_t tag);
 int tpGetJointPos(TP_STRUCT const * const tp, double * const joints);
+int tpPeekJointStart(TP_STRUCT const * const tp, double * const start,
+        double * const end, EmcPose * const world_start);
+int tpRebaseJointStart(TP_STRUCT * const tp, const double *start,
+        EmcPose world_start, double vel, double ini_maxvel, double acc,
+        double ini_maxjerk);
 int tpTakeJointEnd(TP_STRUCT * const tp, double * const joints);
 int tpJointSegmentsQueued(TP_STRUCT const * const tp);
 int tpGetQueueEndJoints(TP_STRUCT const * const tp, double * const joints);
