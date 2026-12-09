@@ -1907,6 +1907,49 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
         : tpnMin(prev->vlimit_scale, sg->vlimit_scale);
 }
 
+void tpnJointRebase(TP_STRUCT const *tp, tpn_seg *sg, const double *start, double vel,
+        double ini_maxvel, double acc, double ini_maxjerk)
+{
+    double d = 0.0, r = 1.0;
+    int j, h;
+    for (j = 0; j < sg->joint && j < TPN_NJ; j++) {
+        sg->jq0[j] = start[j];
+        d += (sg->jq1[j] - start[j]) * (sg->jq1[j] - start[j]);
+    }
+    d = sqrt(d);
+    /* a feed asked for a time: keep it, the limits still cap it */
+    if (sg->jseconds > 0.0 && d / sg->jseconds < vel) {
+        vel = d / sg->jseconds;
+    }
+    /* the limits are per unit of the joint space distance, which the
+     * length of the move stood for when it was queued */
+    if (d > TPN_TINY) {
+        r = sg->geom.L / d;
+    }
+    sg->vreq = tpnMin(vel, ini_maxvel > 0.0 ? ini_maxvel : vel) * r;
+    double vmax = sg->vreq * speedFactor(tp);
+    double A = acc * r * TPN_LIMIT_SCALE;
+    double jtrap = A / (2.0 * tp->cycleTime);
+    sg->lim_int.A = A;
+    sg->lim_int.J = tpn.emcmotStatus->planner_type != 1 || ini_maxjerk <= 0.0
+        ? jtrap : tpnMin(ini_maxjerk * r * TPN_LIMIT_SCALE, jtrap);
+    sg->lim_int.V = ini_maxvel > 0.0 ? tpnMin(vmax, ini_maxvel * r * TPN_LIMIT_SCALE) : vmax;
+    sg->lim_int_hi = sg->lim_int;
+    /* it stops at its end whatever comes after it */
+    sg->E_int = sg->E_int_hi = tpnMin(sg->lim_int.V, tpnRampReach(0.0,
+                sg->lim_int.A * TPN_BRAKE_SCALE, sg->lim_int.J * TPN_BRAKE_SCALE, sg->geom.L));
+    for (h = 0; h < 2; h++) {
+        depSet(sg, h, TPN_NSUB, 0);
+    }
+    sg->R[TPN_NSUB].J = sg->R_hi[TPN_NSUB].J = 0.0;
+    tpn.A_lo = tpnMin(tpn.A_lo, sg->lim_int.A);
+    tpn.J_lo = tpnMin(tpn.J_lo, sg->lim_int.J);
+    if (tpn.slow_A < TPN_BIG) {
+        tpn.slow_A = tpnMin(tpn.slow_A, sg->lim_int.A);
+        tpn.slow_J = tpnMin(tpn.slow_J, sg->lim_int.J);
+    }
+}
+
 /* Near a singular pose a joint may ask for any low speed. Below
  * [TRAJ]SINGULAR_FLOOR of its feed the move is refused, with
  * SINGULAR_MODE = STOP, or goes on at that fraction there, over that

@@ -733,6 +733,7 @@ int tpAddJointLine(TP_STRUCT * const tp, const double *start, const double *end,
         sg->jp1 = *path_end;
     }
     sg->jnow_valid = 0;
+    sg->jseconds = seconds;
     sg->lim_int.A = acc;
     sg->lim_int.J = ini_maxjerk;
     /* the max velocity slider caps the tool as canon measures a straight
@@ -762,31 +763,54 @@ int tpAddJointLine(TP_STRUCT * const tp, const double *start, const double *end,
     return res;
 }
 
-/* A joint move queued is not planned again from the joints held when it
- * starts: its length is the path parameter the moves after it are
- * planned along. Motion leaves it as it was planned. */
+/* The point-to-point move at the front of the queue, not yet started and
+ * the machine at rest at its start: 0, or its joint count, the joints it
+ * was planned between and the pose it was planned from. Not a line on
+ * another kinematics type, which starts where the interpreter solved it. */
+static tpn_seg *jointAtStart(TP_STRUCT const * const tp)
+{
+    tpn_seg *sg = seg(0);
+    if (!tp || tp->aborting || tp->reverse_run || tpn.q_len == 0 || !sg->joint || sg->active
+            || sg->jpath >= 0 || tpn.cur_s > sg->S0 || tpn.cur_v != 0.0) {
+        return 0;
+    }
+    return sg;
+}
+
 int tpPeekJointStart(TP_STRUCT const * const tp, double * const start,
         double * const end, EmcPose * const world_start)
 {
-    (void)tp;
-    (void)start;
-    (void)end;
-    (void)world_start;
-    return 0;
+    tpn_seg const *sg = jointAtStart(tp);
+    int j;
+    if (!sg || !start || !end || !world_start) {
+        return 0;
+    }
+    for (j = 0; j < sg->joint; j++) {
+        start[j] = sg->jq0[j];
+        end[j] = sg->jq1[j];
+    }
+    tpnPoseFromVec(world_start, &sg->geom.p0);
+    return sg->joint;
 }
 
+/* The joints arrived on another solution of the pose than the move was
+ * planned from (beside a pole): it runs from them instead. Its length
+ * along the path parameter stays, the moves behind it are planned along
+ * it, and its limits are put on the joint space distance there is now. */
 int tpRebaseJointStart(TP_STRUCT * const tp, const double *start,
         EmcPose world_start, double vel, double ini_maxvel, double acc,
         double ini_maxjerk)
 {
-    (void)tp;
-    (void)start;
+    tpn_seg *sg = jointAtStart(tp);
     (void)world_start;
-    (void)vel;
-    (void)ini_maxvel;
-    (void)acc;
-    (void)ini_maxjerk;
-    return TP_ERR_FAIL;
+    if (!tp || !start) {
+        return TP_ERR_MISSING_INPUT;
+    }
+    if (!sg) {
+        return TP_ERR_FAIL;
+    }
+    tpnJointRebase(tp, sg, start, vel, ini_maxvel, acc, ini_maxjerk);
+    return TP_ERR_OK;
 }
 
 int tpGetJointPos(TP_STRUCT const * const tp, double * const joints)

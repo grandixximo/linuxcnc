@@ -182,6 +182,7 @@ typedef struct {
      * stops at both ends and is not run backwards. */
     int joint;
     double jq0[TPN_NJ], jq1[TPN_NJ];
+    double jseconds;        /* the time its feed asks for, 0 = none */
     /* Or a line on another kinematics type, jpath, -1 for none: the pose
      * runs straight from jp0 to jp1 as that type has them, s is the length
      * canon measured it with, and motion solves the joints with that
@@ -495,6 +496,11 @@ static inline tpn_lim const *tpnEndLim(tpn_seg const *sg, int end, int hi)
 int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
         double ini_maxvel, double vlimit_scale, unsigned char enables, char atspeed,
         int indexer_jnum, struct state_tag_t tag);
+/* The point-to-point move sg, at rest at its start, runs from the joints
+ * start instead, under limits on its new joint space distance; its length
+ * along the path parameter stays. */
+void tpnJointRebase(TP_STRUCT const *tp, tpn_seg *sg, const double *start, double vel,
+        double ini_maxvel, double acc, double ini_maxjerk);
 /* the move sg leaves the queue: its envelopes from the ramp to rest at
  * the end of the queue, which the queue build keeps up to date no more,
  * are fixed where the queue ends now */
