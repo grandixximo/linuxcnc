@@ -2526,7 +2526,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     } else if (jon) {
         tpn_lim axl;
         int k, low = 0, floored = 0;
-        double vlow = TPN_BIG;
+        double vlow = TPN_BIG, alow = 0.0;
         tpnLimits(&ax, &G, &G1, &G2, vmax, sg->vreq, &axl);
         /* the feed of a line run by the angle of a swing is that of its
          * progress, not of the path: what its joints allow is no measure
@@ -2548,10 +2548,13 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
                 vlow = sg->lim_ip[k].V;
                 low = k;
             }
+            alow = tpnMax(alow, sg->lim_ip[k].A);
             floored |= singularFloor(&sg->lim_ip[k], &axl, vfloor);
             singularFloor(&sg->lim_ip_hi[k], &axl, vfloor);
         }
-        if (floored || (!warped && vlow < 0.01 * sg->vreq)) {
+        /* slowed only where the move could go faster over its length:
+         * a piece too short to get up to the joints' bound is not */
+        if (floored || (!warped && vlow < 0.01 * sg->vreq && vlow * vlow < alow * sg->geom.L)) {
             /* the joint that asks the most speed along the path there */
             int j, jw = 0;
             for (j = 1; j < tpn.jl.n; j++) {
