@@ -340,7 +340,10 @@ static void genAdd(void)
  * for real. The ramp to rest at the end of the queue is stored as such,
  * also where it gives no less than the others, and the runtime works it
  * out where the queue ends then: with the same limits as before, the
- * piece is left as it is. Returns nonzero if stored from the end. */
+ * piece is left as it is. A piece at its own cap is stored as such: the
+ * pass ends there, where a value from the end would send it to the start
+ * of the queue on every add with lower limits. Returns nonzero if stored
+ * from the end. */
 static int envStore(tpn_seg *sg, int k, int h, double *E, tpn_env const *ev, double Pa,
         int keep, int *same, int *dep)
 {
@@ -352,7 +355,7 @@ static int envStore(tpn_seg *sg, int k, int h, double *E, tpn_env const *ev, dou
     int end = r->J > 0.0 && r->S == g_end;
     if (end) {
         lz = *r;
-    } else if (g_eok && ev->ddep && *E <= g_em[h].V) {
+    } else if (g_eok && ev->ddep && !ev->capped && *E <= g_em[h].V) {
         lz.A = g_em[h].A * TPN_BRAKE_SCALE;
         lz.J = g_em[h].J * TPN_BRAKE_SCALE;
         lz.V = g_em[h].V;
