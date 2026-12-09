@@ -120,6 +120,7 @@ void tpMotFunctions(void(*pDioWrite)(int,char)
 // nonzero while the kinematics in force is the identity, and then the
 // axis limits are all there is.  end_joints gives the joints motion found
 // for the endpoint it checked last, when pos is that endpoint: 1, or 0.
+// forward gives the pose of the joints, 0 if it can.
 #define TP_KINS_MAX_JOINTS 16
 typedef struct {
     int (*identity)(void);
@@ -131,6 +132,7 @@ typedef struct {
     double (*joint_acc_limit)(int);
     double (*joint_jerk_limit)(int);
     int (*end_joints)(EmcPose const *pos, double *joints);
+    int (*forward)(double const *joints, EmcPose *pos);
 } tp_kins_t;
 void tpMotKins(tp_kins_t const *kins);
 
