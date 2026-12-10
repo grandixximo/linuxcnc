@@ -490,6 +490,12 @@ static void gather(TP_STRUCT const *tp, double scale, int stepping, tpn_step *st
                 } else {
                     st->Jhi = tpnMin(st->Jhi, tpnMax(jstar, lim->J));
                 }
+                /* a landing settles up to a cycle of jerk above the
+                 * envelope, landOk(), and the brake to rest from it has
+                 * no room for that */
+                if (rp->J > 0.0 && rp->E <= 0.0) {
+                    E = tpnMax(E - tpnMin(Jrun, st->J) * TPN_BRAKE_SCALE * dt * dt, 0.5 * E);
+                }
                 addCon(Pa, E, soft, lim->A, lim->J, Arun, Jrun);
                 if (rp->J > 0.0 && rp->S > Pa) {
                     con[ncon - 1].r = *rp;

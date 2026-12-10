@@ -165,8 +165,11 @@ static double envPiece(tpn_env *ev, tpn_lim const *lim, double Pa)
         r->A = tpnMin(r->A, end ? limRound(mA) : mA);
         r->J = tpnMin(r->J, end ? limRound(mJ) : mJ);
         r->V = tpnMin(r->V, ev->m.V);
-        c[k] = tpnMin(r->V, r->E + tpnRampReach(r->E, r->A * TPN_BRAKE_SCALE,
-                    r->J * TPN_BRAKE_SCALE, tpnMax(r->S - Pa, 0.0)));
+        double D = tpnMax(r->S - Pa, 0.0);
+        c[k] = r->E > 0.0 ? r->E + tpnRampReach(r->E, r->A * TPN_BRAKE_SCALE,
+                r->J * TPN_BRAKE_SCALE, D)
+            : tpnRestReach(r->A * TPN_BRAKE_SCALE, r->J * TPN_BRAKE_SCALE, D);
+        c[k] = tpnMin(r->V, c[k]);
         if (c[k] > E) {
             E = c[k];
             best = k;
@@ -359,7 +362,7 @@ static int envStore(tpn_seg *sg, int k, int h, double *E, tpn_env const *ev, dou
         lz.A = g_em[h].A * TPN_BRAKE_SCALE;
         lz.J = g_em[h].J * TPN_BRAKE_SCALE;
         lz.V = g_em[h].V;
-        end = tpnMin(lz.V, tpnRampReach(0.0, lz.A, lz.J, g_end - Pa)) >= *E;
+        end = tpnMin(lz.V, tpnRestReach(lz.A, lz.J, g_end - Pa)) >= *E;
     }
     if (end && keep && tpnRampToEnd(rdst)) {
         tpn_ramp now;

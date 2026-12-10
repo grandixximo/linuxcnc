@@ -297,6 +297,8 @@ typedef struct {
     unsigned lin_mask, ang_mask;
     /* controller state along the path parameter */
     double cur_s, cur_v, cur_a, cur_j;
+    /* the servo cycle */
+    double dt;
     /* lower bounds of the smallest acceleration and jerk limits of the
      * queued pieces, see reachable() */
     double A_lo, J_lo;
@@ -383,10 +385,23 @@ static inline void tpnEndRamp(tpn_ramp const *r, int hi, double S, tpn_ramp *out
     out->E = 0.0;
 }
 
+/* The speed a brake to rest over D under A and J is begun from, with a
+ * cycle to spare: the controller begins it on a cycle, and is asked for
+ * it a cycle early, rampOk(). Of a brake of few cycles that is much, and
+ * the speed without it could not be stopped from in time. To first
+ * order: the speed grows with no more than the 2/3 power of the
+ * distance, taken as 3/4. */
+static inline double tpnRestReach(double A, double J, double D)
+{
+    double v = tpnRampReach(0.0, A, J, D);
+    double m = v * tpn.dt + 4.0 * J * tpn.dt * tpn.dt * tpn.dt;
+    return D > m ? v * (1.0 - 0.75 * m / D) : 0.25 * v;
+}
+
 /* the envelope at Pa from such a ramp as it ends now */
 static inline double tpnEndAt(tpn_ramp const *r, double Pa)
 {
-    return tpnMin(r->V, tpnRampReach(0.0, r->A, r->J, r->S - Pa));
+    return tpnMin(r->V, tpnRestReach(r->A, r->J, r->S - Pa));
 }
 
 /* the pieces of a move: the parts of its blend with the previous move,

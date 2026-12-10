@@ -211,6 +211,7 @@ int tpSetCycleTime(TP_STRUCT * const tp, double secs)
         return TP_ERR_FAIL;
     }
     tp->cycleTime = secs;
+    tpn.dt = secs;
     return TP_ERR_OK;
 }
 
@@ -884,7 +885,7 @@ static void tapToPath(tpn_seg *sg, double u, double v, double a)
     sg->sync = TC_SYNC_NONE;
     sg->vreq = sg->lim_int.V;
     sg->lim_int_hi = sg->lim_int;
-    sg->E_int = sg->E_int_hi = tpnMin(sg->lim_int.V, tpnRampReach(0.0,
+    sg->E_int = sg->E_int_hi = tpnMin(sg->lim_int.V, tpnRestReach(
                 sg->lim_int.A * TPN_BRAKE_SCALE, sg->lim_int.J * TPN_BRAKE_SCALE, sg->geom.L));
     sg->R[TPN_NSUB].J = sg->R_hi[TPN_NSUB].J = 0.0;
     tpnSyncReset();
