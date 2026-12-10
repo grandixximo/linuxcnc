@@ -726,9 +726,10 @@ static double blendCornerReach(tpn_seg const *prev, tpn_blend const *b, tpn_vec 
  * axes in units of G64 P and the angular ones in units of their own
  * tolerance, so a value up to 1 keeps every blend point within both of
  * one point of the path, and the corner within both of the blend.
- * Sampled, then refined around the worst sample. */
+ * Sampled, then refined around the worst sample; a sample past enough
+ * is returned as it is. */
 static double blendDeviation(tpn_seg const *prev, tpn_seg const *sg, tpn_blend const *b,
-        tpn_vec const *w)
+        tpn_vec const *w, double enough)
 {
     double dev = 0.0, h = b->H / TPN_DEV_SAMPLES;
     int k, kmax = 1;
@@ -737,6 +738,9 @@ static double blendDeviation(tpn_seg const *prev, tpn_seg const *sg, tpn_blend c
         if (d > dev) {
             dev = d;
             kmax = k;
+        }
+        if (dev > enough) {
+            return dev;
         }
     }
     /* golden section, one new point per step */
@@ -1751,7 +1755,8 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
         /* between two lines the blend only scales about the corner, and
          * its deviation with it */
         for (k = 0; k < 40; k++) {
-            double r = blendDeviation(prev, sg, &b, &w);
+            /* past 10 the step below is 0.1 however far past */
+            double r = blendDeviation(prev, sg, &b, &w, lines ? TPN_BIG : 10.0);
             if (r <= 1.0) {
                 break;
             }
