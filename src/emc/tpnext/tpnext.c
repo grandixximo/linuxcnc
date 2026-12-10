@@ -575,11 +575,15 @@ static void applyShape(tpn_geom *g, unsigned mask)
 
 int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
         double vel, double ini_maxvel, double acc, double ini_maxjerk,
-        double vlimit_scale, unsigned char enables, char atspeed, int indexer_jnum,
-        struct state_tag_t tag)
+        double vlimit_scale, const double *warp, const double *steer,
+        unsigned char enables, char atspeed, int indexer_jnum, struct state_tag_t tag)
 {
+    (void)steer;
     (void)acc;
     (void)ini_maxjerk;
+    /* the swing of a line beside a pole: canon sends none to a planner
+     * that bounds the joints, which slows for the swing itself */
+    (void)warp;
     unsigned shape = takeShape();
     if (!tp) {
         return TP_ERR_FAIL;
@@ -681,14 +685,21 @@ static void jointsAt(tpn_seg const *sg, double S, int n, double *q)
  * ends and the limits of the slowest joint scaled onto the joint space
  * distance, which is the path parameter along the move. */
 int tpAddJointLine(TP_STRUCT * const tp, const double *start, const double *end,
-        int num_joints, EmcPose world_end, int canon_motion_type,
+        int num_joints, EmcPose world_end, int path_type,
+        const EmcPose *path_start, const EmcPose *path_end, double path_length,
+        int canon_motion_type,
         double vel, double ini_maxvel, double acc, double ini_maxjerk,
-        unsigned char enables, struct state_tag_t tag)
+        double seconds, unsigned char enables, struct state_tag_t tag)
 {
     double L = 0.0;
     int j;
+    (void)path_start; (void)path_end; (void)path_length;
     if (!tp || !start || !end || num_joints <= 0 || num_joints > TPN_NJ) {
         return TP_ERR_MISSING_INPUT;
+    }
+    if (path_type >= 0) {
+        rtapi_print_msg(RTAPI_MSG_ERR, "tpnextmod: a line on another kinematics type is not supported\n");
+        return TP_ERR_FAIL;
     }
     if (tpn.q_len >= TPN_QSIZE) {
         return TP_ERR_FAIL;
@@ -699,6 +710,10 @@ int tpAddJointLine(TP_STRUCT * const tp, const double *start, const double *end,
     L = sqrt(L);
     if (L < TP_POS_EPSILON) {
         return TP_ERR_ZERO_LENGTH;
+    }
+    /* a feed asked for a time: keep it, the limits still cap it */
+    if (seconds > 0.0 && L / seconds < vel) {
+        vel = L / seconds;
     }
     tpn_seg *sg = newSlot();
     tpnChordInit(&sg->geom, &tp->goalPos, &world_end, L);
@@ -736,6 +751,33 @@ int tpAddJointLine(TP_STRUCT * const tp, const double *start, const double *end,
     return res;
 }
 
+/* A joint move queued is not planned again from the joints held when it
+ * starts: its length is the path parameter the moves after it are
+ * planned along. Motion leaves it as it was planned. */
+int tpPeekJointStart(TP_STRUCT const * const tp, double * const start,
+        double * const end, EmcPose * const world_start)
+{
+    (void)tp;
+    (void)start;
+    (void)end;
+    (void)world_start;
+    return 0;
+}
+
+int tpRebaseJointStart(TP_STRUCT * const tp, const double *start,
+        EmcPose world_start, double vel, double ini_maxvel, double acc,
+        double ini_maxjerk)
+{
+    (void)tp;
+    (void)start;
+    (void)world_start;
+    (void)vel;
+    (void)ini_maxvel;
+    (void)acc;
+    (void)ini_maxjerk;
+    return TP_ERR_FAIL;
+}
+
 int tpGetJointPos(TP_STRUCT const * const tp, double * const joints)
 {
     tpn_seg const *sg = seg(0);
@@ -744,6 +786,17 @@ int tpGetJointPos(TP_STRUCT const * const tp, double * const joints)
     }
     jointsAt(sg, tpn.cur_s, sg->joint, joints);
     return sg->joint;
+}
+
+int tpGetJointPath(TP_STRUCT const * const tp, EmcPose * const pose)
+{
+    (void)tp; (void)pose;
+    return -1;
+}
+
+void tpSetJointPos(TP_STRUCT * const tp, const double * const joints)
+{
+    (void)tp; (void)joints;
 }
 
 int tpTakeJointEnd(TP_STRUCT * const tp, double * const joints)
@@ -1107,6 +1160,14 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
     return TP_ERR_OK;
 }
 
+int tpGetSteer(TP_STRUCT const * const tp, int * const joint, double * const at)
+{
+    (void)tp;
+    (void)joint;
+    (void)at;
+    return 0;
+}
+
 /* ------------------------------------------------------------ module */
 
 static int tpnext_id;
@@ -1153,10 +1214,14 @@ EXPORT_SYMBOL(tpGetExecId);
 EXPORT_SYMBOL(tpGetExecTag);
 EXPORT_SYMBOL(tpGetGoalPos);
 EXPORT_SYMBOL(tpGetJointPos);
+EXPORT_SYMBOL(tpGetJointPath);
 EXPORT_SYMBOL(tpGetMotionType);
 EXPORT_SYMBOL(tpGetPos);
 EXPORT_SYMBOL(tpGetQueueEndJoints);
 EXPORT_SYMBOL(tpIsDone);
+EXPORT_SYMBOL(tpPeekJointStart);
+EXPORT_SYMBOL(tpGetSteer);
+EXPORT_SYMBOL(tpRebaseJointStart);
 EXPORT_SYMBOL(tpJointSegmentsQueued);
 EXPORT_SYMBOL(tpPause);
 EXPORT_SYMBOL(tpQueueDepth);
@@ -1167,6 +1232,7 @@ EXPORT_SYMBOL(tpSetAout);
 EXPORT_SYMBOL(tpSetCycleTime);
 EXPORT_SYMBOL(tpSetDout);
 EXPORT_SYMBOL(tpSetId);
+EXPORT_SYMBOL(tpSetJointPos);
 EXPORT_SYMBOL(tpSetPos);
 EXPORT_SYMBOL(tpSetRunDir);
 EXPORT_SYMBOL(tpSetSpindleSync);
