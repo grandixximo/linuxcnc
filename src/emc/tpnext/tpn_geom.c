@@ -254,6 +254,66 @@ static double refineDist2(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
     return weightedDist2(&p, q, w);
 }
 
+/* The squared distance on an arc whose X, Y and Z weigh alike, as a
+ * function of the angle phi: the radius r and the axial and other axis
+ * parts are at most quadratic in phi, so a Newton step costs one sincos
+ * instead of a full evaluation of every axis. */
+typedef struct {
+    double R, rp, a, b, h2, hc, qa, qb, A;
+} arc_dist;
+
+static void arcDistInit(arc_dist *ad, tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
+        double x, double y)
+{
+    double const *rh = &g->rHelix.x;
+    double k = g->angle / g->L, w2 = w->v[0] * w->v[0], dh = 0.0, hh = 0.0;
+    int i;
+    for (i = 0; i < 3; i++) {
+        double d = q->v[i] - (&g->center.x)[i];
+        dh += d * rh[i];
+        hh += rh[i] * rh[i];
+    }
+    ad->A = g->angle;
+    ad->R = g->radius;
+    ad->rp = g->spiral / g->angle;
+    ad->a = x / g->radius;
+    ad->b = y / g->radius;
+    ad->h2 = hh / (g->angle * g->angle);
+    ad->hc = dh / g->angle;
+    ad->qa = ad->qb = 0.0;
+    /* the other axes in units of the XYZ weight */
+    for (i = 3; i < TPN_NAX; i++) {
+        double s = w2 > TPN_TINY ? w->v[i] * w->v[i] / w2 : 0.0;
+        double m = g->p0.v[i] - q->v[i], n = g->g.v[i] / k;
+        ad->qa += s * n * n;
+        ad->qb += s * m * n;
+    }
+}
+
+/* Newton steps on the squared distance from phi, kept inside the arc */
+static double arcDistRefine(arc_dist const *ad, double phi)
+{
+    int k;
+    for (k = 0; k < 6; k++) {
+        double sn = sin(phi), cs = cos(phi);
+        double r = ad->R + ad->rp * phi;
+        double T = ad->a * cs + ad->b * sn, U = ad->b * cs - ad->a * sn;
+        double f1 = r * ad->rp + ad->h2 * phi - ad->rp * T - r * U - ad->hc
+                + ad->qa * phi + ad->qb;
+        double f2 = ad->rp * ad->rp + ad->h2 - 2.0 * ad->rp * U + r * T + ad->qa;
+        if (f2 <= TPN_TINY) {
+            break;
+        }
+        double pn = tpnMin(ad->A, tpnMax(0.0, phi - f1 / f2));
+        if (fabs(pn - phi) < 1e-12 * ad->A) {
+            phi = pn;
+            break;
+        }
+        phi = pn;
+    }
+    return phi;
+}
+
 double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
         double lo, double hi)
 {
@@ -309,11 +369,39 @@ double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
     /* only the turns within one turn of [lo, hi]: one left out can only
      * leave the distance larger, so a blend still keeps within P */
     double turn = 2.0 * M_PI * g->L / g->angle;
-    for (; phi <= g->angle + M_PI; phi += 2.0 * M_PI) {
-        double u = tpnMin(g->L, phi * g->L / g->angle);
-        if (u >= lo - turn && u <= hi + turn) {
-            best = tpnMin(best, refineDist2(g, q, w, u));
+    if (w->v[0] != w->v[1] || w->v[1] != w->v[2]) {
+        for (; phi <= g->angle + M_PI; phi += 2.0 * M_PI) {
+            double u = tpnMin(g->L, phi * g->L / g->angle);
+            if (u >= lo - turn && u <= hi + turn) {
+                best = tpnMin(best, refineDist2(g, q, w, u));
+            }
         }
+        return sqrt(best);
+    }
+    /* the turn level with q along the axis first: a turn whose whole
+     * stretch along the axis is already farther than the best found
+     * cannot come nearer */
+    arc_dist ad;
+    arcDistInit(&ad, g, q, w, x, y);
+    int nt = (int)floor((g->angle + M_PI - phi) / (2.0 * M_PI)) + 1;
+    int j0 = 0, n;
+    double h = sqrt(ad.h2);
+    if (ad.h2 > TPN_TINY) {
+        double t = floor((ad.hc / ad.h2 - phi) / (2.0 * M_PI) + 0.5);
+        j0 = (int)tpnMax(0.0, tpnMin(nt - 1, t));
+    }
+    for (n = 0; n < nt; n++) {
+        int j = n == 0 ? j0 : n <= j0 ? n - 1 : n;
+        double ph = phi + 2.0 * M_PI * j;
+        double u = tpnMin(g->L, ph * g->L / g->angle);
+        double gap = ad.h2 > TPN_TINY ? tpnMax(0.0, fabs(ph * ad.h2 - ad.hc) / h - M_PI * h) : 0.0;
+        if (u < lo - turn || u > hi + turn || w->v[0] * w->v[0] * gap * gap >= best) {
+            continue;
+        }
+        tpn_vec p;
+        u = arcDistRefine(&ad, tpnMin(g->angle, ph)) * g->L / g->angle;
+        tpnGeomEval(g, u, &p, 0, 0);
+        best = tpnMin(best, weightedDist2(&p, q, w));
     }
     return sqrt(best);
 }
