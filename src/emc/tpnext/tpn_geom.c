@@ -503,10 +503,18 @@ void tpnLimitsAt(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
         double rj = ax->jerk[i] - V * V * V * g2;
         if (G->v[i] > TPN_TINY) {
             A = tpnMin(A, ra / G->v[i]);
-            J = tpnMin(J, fj * rj / G->v[i]);
         }
         if (fj < 1.0 && g1 > TPN_TINY && V > TPN_TINY) {
             A = tpnMin(A, (1.0 - fj) * rj / (3.0 * V * g1));
+        }
+    }
+    /* the cross term takes at most its third at the acceleration limit,
+     * and where the piece hardly bends it takes less: the rest is s''' */
+    for (i = 0; i < TPN_NAX; i++) {
+        double g1 = G1->v[i] * r, g2 = G2->v[i] * r * r;
+        double rj = ax->jerk[i] - V * V * V * g2;
+        if (G->v[i] > TPN_TINY) {
+            J = tpnMin(J, (rj - tpnMin((1.0 - fj) * rj, 3.0 * V * A * g1)) / G->v[i]);
         }
     }
     lim->V = V;
@@ -579,10 +587,17 @@ void tpnJointLimitsAt(tpn_jlim const *jl, tpn_jb const *jb, double r, double V, 
         double rj = jl->jerk[j] - V * V * V * G2;
         if (G > TPN_TINY) {
             lim->A = tpnMin(lim->A, ra / G);
-            lim->J = tpnMin(lim->J, fj * rj / G);
         }
         if (fj < 1.0 && G1 > TPN_TINY && V > TPN_TINY) {
             lim->A = tpnMin(lim->A, (1.0 - fj) * rj / (3.0 * V * G1));
+        }
+    }
+    /* as tpnLimitsAt() */
+    for (j = 0; j < jl->n; j++) {
+        jointAt(jb, j, r, &G, &G1, &G2);
+        double rj = jl->jerk[j] - V * V * V * G2;
+        if (G > TPN_TINY) {
+            lim->J = tpnMin(lim->J, (rj - tpnMin((1.0 - fj) * rj, 3.0 * V * lim->A * G1)) / G);
         }
     }
 }
