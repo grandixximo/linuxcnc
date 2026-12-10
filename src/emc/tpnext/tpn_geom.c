@@ -254,7 +254,8 @@ static double refineDist2(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
     return weightedDist2(&p, q, w);
 }
 
-double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w)
+double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
+        double lo, double hi)
 {
     double best = tpnMin(weightedDist2(&g->p0, q, w), weightedDist2(&g->p1, q, w));
     int i;
@@ -305,8 +306,14 @@ double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w)
         }
         return sqrt(best);
     }
+    /* only the turns within one turn of [lo, hi]: one left out can only
+     * leave the distance larger, so a blend still keeps within P */
+    double turn = 2.0 * M_PI * g->L / g->angle;
     for (; phi <= g->angle + M_PI; phi += 2.0 * M_PI) {
-        best = tpnMin(best, refineDist2(g, q, w, tpnMin(g->L, phi * g->L / g->angle)));
+        double u = tpnMin(g->L, phi * g->L / g->angle);
+        if (u >= lo - turn && u <= hi + turn) {
+            best = tpnMin(best, refineDist2(g, q, w, u));
+        }
     }
     return sqrt(best);
 }

@@ -656,11 +656,15 @@ static double blendDevAt(tpn_seg const *prev, tpn_seg const *sg, tpn_blend const
     tpn_vec p;
     tpnBlendEval(b, sigma, &p, 0);
     int first_prev = sigma < 0.5 * b->H;
-    double d = tpnGeomDist(first_prev ? &prev->geom : &sg->geom, &p, w);
+    /* the blend leaves prev and joins sg within H of the corner */
+    double plo = prev->geom.L - b->H, phx = prev->geom.L;
+    double d = first_prev ? tpnGeomDist(&prev->geom, &p, w, plo, phx)
+                          : tpnGeomDist(&sg->geom, &p, w, 0.0, b->H);
     if (d <= floor) {
         return d;
     }
-    return tpnMin(d, tpnGeomDist(first_prev ? &sg->geom : &prev->geom, &p, w));
+    return tpnMin(d, first_prev ? tpnGeomDist(&sg->geom, &p, w, 0.0, b->H)
+                                : tpnGeomDist(&prev->geom, &p, w, plo, phx));
 }
 
 /* Weighted distance of the blend point at sigma from the corner. */

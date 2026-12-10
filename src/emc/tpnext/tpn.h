@@ -188,8 +188,10 @@ int tpnArcInit(tpn_geom *g, EmcPose const *start, EmcPose const *end,
         PmCartesian const *center, PmCartesian const *normal, int turn);
 void tpnGeomEval(tpn_geom const *g, double u, tpn_vec *p, tpn_vec *d1, tpn_vec *d2);
 void tpnGeomBounds(tpn_geom const *g, tpn_vec *G, tpn_vec *G1, tpn_vec *G2);
-/* distance from q to the move, each axis scaled by its weight in w */
-double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w);
+/* distance from q to the move, each axis scaled by its weight in w, the
+ * turns of a helix searched within one turn of [lo, hi] only */
+double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
+        double lo, double hi);
 
 void tpnBlendInit(tpn_blend *b, double H, tpn_vec const *p0, tpn_vec const *d0,
         tpn_vec const *dd0, tpn_vec const *p1, tpn_vec const *d1, tpn_vec const *dd1);
