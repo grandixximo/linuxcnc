@@ -95,6 +95,8 @@ static double limRound(double x)
 
 /* where the queue ends, which the ramp to rest there ends at */
 static double g_end;
+/* the add laid out the blend before the last one again, chainJoin() */
+static int g_relaid;
 
 /* Ramps the backward envelope keeps besides the one from the next piece */
 #define TPN_ENV_RAMPS 3
@@ -531,7 +533,8 @@ static void backwardPass(void)
     last->epoch = tpn.epoch;
     last->dep[0] = last->dep[1] = 0;
     g_end = tpnQueueEnd();
-    g_cut = last->S0 + last->h_in;
+    /* the next line of a chain changes the blend of this one as well */
+    g_cut = last->chain ? ownedStart(last) : last->S0 + last->h_in;
     g_tail_last = g_tail;
     g_tail = TPN_BIG;
     g_dep_last = g_dep;
@@ -539,6 +542,9 @@ static void backwardPass(void)
     envStart(&lo, g_end, 0.0, 1);
     envStart(&hi, g_end, 0.0, 1);
     g_chg = tpn.q_len > 1 ? ownedEnd(seg(tpn.q_len - 2)) : TPN_BIG;
+    if (g_relaid) {
+        g_chg = ownedStart(seg(tpn.q_len - 2));
+    }
     g_low = g_lowfix = g_chg;
     g_eok = 1;
     g_gen = g_drops = g_lzdrop = 0;
@@ -551,6 +557,18 @@ static void backwardPass(void)
         double Pa, Pb, e, e_hi;
         tpn_lim const *L[2];
         if (tpnPiece(last, i, &Pa, &Pb, &L[0], &L[1], &e, &e_hi)) {
+            for (h = 0; h < 2; h++) {
+                g_new[h].A = tpnMin(g_new[h].A, limRound(L[h]->A));
+                g_new[h].J = tpnMin(g_new[h].J, limRound(L[h]->J));
+                g_new[h].V = tpnMin(g_new[h].V, L[h]->V);
+            }
+        }
+    }
+    /* a blend laid out again has new limits as well */
+    for (i = 0; g_relaid && i < TPN_NSUB; i++) {
+        double Pa, Pb, e, e_hi;
+        tpn_lim const *L[2];
+        if (tpnPiece(seg(tpn.q_len - 2), i, &Pa, &Pb, &L[0], &L[1], &e, &e_hi)) {
             for (h = 0; h < 2; h++) {
                 g_new[h].A = tpnMin(g_new[h].A, limRound(L[h]->A));
                 g_new[h].J = tpnMin(g_new[h].J, limRound(L[h]->J));
@@ -1706,11 +1724,276 @@ static double cornerTime(tpn_seg const *prev, tpn_seg const *sg, double h, tpn_l
     return tb + sideTime(Vin, vr, A, J, Din) + sideTime(Vout, vr, A, J, Dout);
 }
 
+/* ------------------------------------------------------- chain smoothing
+ *
+ * CAM writes a curve as a run of short lines. A blend of its own at each
+ * corner goes from straight to curved and back within a line, and under a
+ * jerk limit the speed falls with the cube root of how fast the curvature
+ * changes. With [TRAJ]CHAIN_SMOOTH_ANGLE set, lines in a row that turn by
+ * less than that angle are joined into one curve instead: the blend of
+ * each corner runs from the middle of one line to the middle of the next,
+ * where the blends meet with the tangent of the line and a common
+ * curvature, that of the circles the corners on both sides of the line
+ * call for. The curve passes inside every corner and as far outside the
+ * middle of every line, as a curve does that its chords were cut from;
+ * it is taken only where it stays within the G64 P tolerance of both
+ * lines, else the corner is blended on its own.
+ *
+ * The blend of the last line queued ends straight, as nothing is known
+ * of what follows. When the next line continues the chain, that blend is
+ * laid out again with the curvature the new corner gives its end, as long
+ * as the motion can still stop ahead of it. */
+
+/* a line a chain may smooth: a feed move in XYZ alone, within a
+ * tolerance, of its own limits along its whole length */
+static int chainLine(tpn_seg const *sg)
+{
+    int i;
+    double lmax = tpn.emcmotConfig->chainLength;
+    if (sg->geom.type != TPN_LINE || !(sg->tolerance > 0.0) || sg->sync != TC_SYNC_NONE
+            || sg->canon_type != EMC_MOTION_TYPE_FEED || sg->joint || sg->nint != 1
+            || (lmax > 0.0 && sg->geom.L > lmax)) {
+        return 0;
+    }
+    for (i = 3; i < TPN_NAX; i++) {
+        if (sg->geom.g.v[i] != 0.0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* The chain where it passes the middle of the line b, between the lines
+ * a and c: the point P, and the first and second derivative T and K of
+ * the curve there by the path parameter.
+ *
+ * At the corner of two lines of lengths l and m turning by t the circle
+ * that touches both middles, were they equal, has the curvature
+ * 4 tan(t / 2) / (l + m); the middle of b takes the mean of its two
+ * corners, across b. A curve through the middles would pass inside each
+ * corner by the rise of that circle over half a line, k L^2 / 8, which is
+ * what the chords of a curve are off it at their middle: the curve passes
+ * outside the middle of b by half of that, and so as far from the lines
+ * at their middles as inside their corners, half the rise either way.
+ *
+ * The curve is shorter than the lines it rounds, by t^2 / 48 of them at a
+ * corner turning by t, and the path parameter runs along the lines: the
+ * curve is followed at that rate, the mean of the two corners here, not
+ * at 1 where the blends meet and slower between, a ripple of the speed
+ * along the path at every line. */
+static void chainKnot(tpn_seg const *a, tpn_seg const *b, tpn_seg const *c, tpn_vec *P,
+        tpn_vec *T, tpn_vec *K)
+{
+    double const *ta = a->geom.g.v, *tb = b->geom.g.v, *tc = c->geom.g.v;
+    double ca = ta[0] * tb[0] + ta[1] * tb[1] + ta[2] * tb[2];
+    double cc = tc[0] * tb[0] + tc[1] * tb[1] + tc[2] * tb[2];
+    double ka = 2.0 / ((1.0 + ca) * (a->geom.L + b->geom.L));
+    double kc = 2.0 / ((1.0 + cc) * (b->geom.L + c->geom.L));
+    double turn = 2.0 - ca - cc;
+    double m = 1.0 - turn / 48.0;
+    /* the curvature of the circle half the rise further out */
+    double q = 1.0 - turn / 16.0;
+    int i;
+    tpnGeomEval(&b->geom, 0.5 * b->geom.L, P, 0, 0);
+    for (i = 0; i < TPN_NAX; i++) {
+        double k = i < 3 ? ka * (ca * tb[i] - ta[i]) + kc * (tc[i] - cc * tb[i]) : 0.0;
+        P->v[i] -= k * b->geom.L * b->geom.L / 16.0;
+        T->v[i] = m * tb[i];
+        K->v[i] = m * m * q * k;
+    }
+}
+
+/* x > 0 rounded down to bits significant bits, for the limits of the
+ * blends of a chain. They differ a little from blend to blend all along
+ * a curve. Each acceleration or jerk limit lower than those before it
+ * would have the backward pass work out the ramp to rest at the end of
+ * the queue again, see envStore(); and the pass ends where a piece takes
+ * its own speed cap, which none does where each cap is a little lower
+ * than the one before. Rounded they are the same over a stretch. */
+#define TPN_CHAIN_VBITS 6
+#define TPN_CHAIN_ABITS 5
+static double chainRound(double x, int bits)
+{
+    union {
+        double d;
+        unsigned long long u;
+    } v;
+    v.d = x;
+    v.u &= ~((1ULL << (52 - bits)) - 1);
+    return v.d;
+}
+
+/* the limits of a part of a chain blend rounded, the speed cap no lower
+ * than the feed vwant it reaches */
+static void chainRoundLim(tpn_lim *l, double vwant)
+{
+    double V = chainRound(l->V, TPN_CHAIN_VBITS);
+    l->V = l->V >= vwant ? tpnMax(V, vwant) : V;
+    l->A = chainRound(l->A, TPN_CHAIN_ABITS);
+    l->J = chainRound(l->J, TPN_CHAIN_ABITS);
+}
+
+static void chainWeights(tpn_seg const *prev, tpn_seg const *sg, tpn_vec *w)
+{
+    double tol = tpnMin(prev->tolerance, sg->tolerance) * TPN_TOL_SCALE;
+    double atol = prev->ang_tolerance * TPN_TOL_SCALE;
+    int k;
+    for (k = 0; k < TPN_NAX; k++) {
+        double t = (tpn.ang_mask & (1u << k)) ? atol : tol;
+        w->v[k] = t > 0.0 ? 1.0 / t : 0.0;
+    }
+}
+
+/* limits of the chain blend b between prev and sg, and those with the
+ * curvature caps opened up; zero if it cannot be run */
+static int chainLimits(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg const *prev,
+        tpn_seg const *sg, tpn_blend const *b, tpn_lim *lim, tpn_lim *sub, tpn_lim *hi,
+        tpn_lim *sub_hi)
+{
+    tpn_parts pt;
+    int k;
+    blendParts(tp, ax, prev, sg, b, &pt);
+    partLimits(ax, &pt, 1.0, lim, sub);
+    if (lim->V < 1e-6 || lim->A < 1e-9) {
+        return 0;
+    }
+    chainRoundLim(lim, pt.vwant);
+    for (k = 0; k < TPN_NSUB; k++) {
+        chainRoundLim(&sub[k], pt.vwant);
+    }
+    pt.vwant *= speedFactor(tp);
+    partLimits(ax, &pt, 1.0, hi, sub_hi);
+    chainRoundLim(hi, pt.vwant);
+    for (k = 0; k < TPN_NSUB; k++) {
+        chainRoundLim(&sub_hi[k], pt.vwant);
+    }
+    return 1;
+}
+
+/* Join sg to prev as the next line of a smoothed chain; zero if they are
+ * not, and the corner is left to joinMoves(). */
+static int chainJoin(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg)
+{
+    double amax = tpn.emcmotConfig->chainAngle;
+    double const *tp0 = prev->geom.g.v, *tp1 = sg->geom.g.v;
+    double ha = 0.5 * prev->geom.L, hb = 0.5 * sg->geom.L;
+    double ahead = tpn.cur_s + 4.0 * tpn.cur_v * tp->cycleTime + 1e-6;
+    tpn_vec p0, p1, zero, P, T, K, w;
+    tpn_blend b, rb;
+    tpn_lim lim, hi, sub[TPN_NSUB], sub_hi[TPN_NSUB];
+    tpn_lim rlim, rhi, rsub[TPN_NSUB], rsub_hi[TPN_NSUB];
+    int k, h, relay;
+
+    if (!(amax > 0.0) || !chainLine(prev) || !chainLine(sg) || tpn.jtail.valid
+            || tpn.jhead.valid || prev->h_in > ha) {
+        return 0;
+    }
+    if (tp0[0] * tp1[0] + tp0[1] * tp1[1] + tp0[2] * tp1[2]
+            < cos(tpnMin(amax, 90.0) * M_PI / 180.0)) {
+        return 0;
+    }
+    /* the blend has to start ahead of the controller */
+    if (segEnd(prev) - ha <= ahead) {
+        return 0;
+    }
+    for (k = 0; k < TPN_NAX; k++) {
+        zero.v[k] = 0.0;
+    }
+    tpnGeomEval(&prev->geom, ha, &p0, 0, 0);
+    tpnGeomEval(&sg->geom, hb, &p1, 0, 0);
+    chainWeights(prev, sg, &w);
+    /* the blend into prev takes the curvature of the chain at its end,
+     * while the motion can still stop ahead of it whatever its limits
+     * come out as */
+    relay = prev->chain && tpn.q_len >= 2 && tp->reverse_run == TC_DIR_FORWARD
+        && ownedStart(prev) > ahead && reachable(ownedStart(prev), 0.0);
+    for (; relay >= 0; relay--) {
+        if (relay) {
+            tpn_seg const *pp = seg(tpn.q_len - 2);
+            tpn_blend const *ob = &prev->bin;
+            tpn_vec q0, d0, dd0, wr;
+            chainKnot(pp, prev, sg, &P, &T, &K);
+            for (k = 0; k < TPN_NAX; k++) {
+                q0.v[k] = ob->c[0][k];
+                d0.v[k] = ob->c[1][k] / ob->H;
+                dd0.v[k] = 2.0 * ob->c[2][k] / (ob->H * ob->H);
+            }
+            tpnBlendInit(&rb, ob->H, &q0, &d0, &dd0, &P, &T, &K);
+            chainWeights(pp, prev, &wr);
+            if (blendDeviation(pp, prev, &rb, &wr, 1.0) > 1.0
+                    || !chainLimits(tp, ax, pp, prev, &rb, &rlim, rsub, &rhi, rsub_hi)) {
+                continue;
+            }
+        }
+        tpnBlendInit(&b, ha + hb, relay ? &P : &p0, relay ? &T : &prev->geom.g,
+                relay ? &K : &zero, &p1, &sg->geom.g, &zero);
+        if (blendDeviation(prev, sg, &b, &w, 1.0) <= 1.0
+                && chainLimits(tp, ax, prev, sg, &b, &lim, sub, &hi, sub_hi)
+                && reachable(segEnd(prev) - ha, lim.V)) {
+            break;
+        }
+    }
+    if (relay < 0) {
+        return 0;
+    }
+    if (relay) {
+        /* The tangential limits do not come out higher than they were:
+         * the ramps to rest at the end of the queue that cross the blend
+         * were stored with those, and count as unchanged while the limits
+         * are no lower, envStore(). The blend is followed as one part
+         * with the lowest limits of its parts, which within a curve are
+         * alike: the backward pass and the controller then have one
+         * piece a line to go over, not seven. */
+        for (k = 0; k < prev->nsub; k++) {
+            rlim.A = tpnMin(rlim.A, prev->lim_sub[k].A);
+            rlim.J = tpnMin(rlim.J, prev->lim_sub[k].J);
+            rhi.A = tpnMin(rhi.A, prev->lim_sub_hi[k].A);
+            rhi.J = tpnMin(rhi.J, prev->lim_sub_hi[k].J);
+        }
+        prev->bin = rb;
+        prev->lim_bin = rlim;
+        prev->nsub = 1;
+        for (k = 0; k < TPN_NSUB; k++) {
+            prev->lim_sub[k] = rlim;
+            prev->lim_sub_hi[k] = rhi;
+            /* the parts that are no more start no ramp */
+            for (h = 0; h < 2 && k >= prev->nsub; h++) {
+                depSet(prev, h, k, 0);
+            }
+        }
+        prev->chain = 2;
+        tpn.A_lo = tpnMin(tpn.A_lo, rlim.A);
+        tpn.J_lo = tpnMin(tpn.J_lo, rlim.J);
+        if (tpn.slow_A < TPN_BIG) {
+            tpn.slow_A = tpnMin(tpn.slow_A, rlim.A);
+            tpn.slow_J = tpnMin(tpn.slow_J, rlim.J);
+        }
+        g_relaid = 1;
+    }
+    sg->h_pre = ha;
+    prev->h_out = ha;
+    /* both halves of prev are blends now */
+    prev->full = prev->chain && prev->h_in == ha;
+    sg->h_in = hb;
+    sg->chain = 1;
+    sg->bin = b;
+    sg->lim_bin = lim;
+    for (k = 0; k < TPN_NSUB; k++) {
+        sg->lim_sub[k] = sub[k];
+        sg->lim_sub_hi[k] = sub_hi[k];
+    }
+    sg->vreq_bin = tpnMin(prev->vreq, sg->vreq);
+    sg->vlimit_bin = prev->vlimit_scale <= 0.0 ? sg->vlimit_scale
+        : sg->vlimit_scale <= 0.0 ? prev->vlimit_scale
+        : tpnMin(prev->vlimit_scale, sg->vlimit_scale);
+    return 1;
+}
+
 static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg)
 {
     int stop = 0;
     sg->S0 = segEnd(prev);
-    sg->h_in = 0.0;
+    sg->h_in = sg->h_pre = 0.0;
     prev->h_out = 0.0;
     sg->stop_in = 0;
 
@@ -1738,6 +2021,9 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
     }
     if (stop) {
         sg->stop_in = 1;
+        return;
+    }
+    if (chainJoin(tp, ax, prev, sg)) {
         return;
     }
 
@@ -1885,7 +2171,7 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
         sg->stop_in = 1;
         return;
     }
-    sg->h_in = h;
+    sg->h_in = sg->h_pre = h;
     prev->h_out = h;
     sg->bin = b;
     sg->lim_bin = lim;
@@ -1976,7 +2262,9 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
      * position synchronized move follows the spindle instead */
     sg->vlimit_scale = sg->sync == TC_SYNC_POSITION ? 0.0 : vlimit_scale;
     sg->vlimit_bin = 0.0;
-    sg->h_in = sg->h_out = 0.0;
+    sg->h_in = sg->h_out = sg->h_pre = 0.0;
+    sg->chain = sg->full = 0;
+    sg->nsub = TPN_NSUB;
     sg->stop_in = 0;
     sg->active = 0;
     sg->exact = 0;
@@ -2141,5 +2429,6 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     tp->done = 0;
     tpn.emcmotStatus->tcqlen = tpn.q_len;
     backwardPass();
+    g_relaid = 0;
     return TP_ERR_OK;
 }

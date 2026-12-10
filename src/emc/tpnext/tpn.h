@@ -129,6 +129,19 @@ typedef struct {
 
     double h_in;            /* blend half length at the start, 0 = none */
     double h_out;           /* blend half length at the end */
+    /* what the blend at the start takes of the move before, its h_out:
+     * h_in, but in a smoothed chain of lines of unlike lengths */
+    double h_pre;
+    /* the blend at the start is one of a smoothed chain: it ends at the
+     * middle of this line, with no curvature (1) until the next line
+     * continues the chain and gives it the curvature there (2) */
+    int chain;
+    /* the blend at the start is followed in this many parts of equal
+     * length: TPN_NSUB, or 1 for a blend inside a chain */
+    int nsub;
+    /* the blends at both ends of a line of a chain meet at its middle:
+     * it has no interior */
+    int full;
     int stop_in;            /* motion stops at the start */
     tpn_blend bin;          /* blend with the previous move */
     tpn_lim lim_bin;        /* smallest limits over the blend */
@@ -356,7 +369,7 @@ static inline double segEnd(tpn_seg const *sg)
  * previous move to the start of its blend with the next one */
 static inline double ownedStart(tpn_seg const *sg)
 {
-    return sg->S0 - sg->h_in;
+    return sg->S0 - sg->h_pre;
 }
 
 static inline double ownedEnd(tpn_seg const *sg)
@@ -416,6 +429,9 @@ static inline int tpnPieces(tpn_seg const *sg)
 static inline int tpnIntPart(tpn_seg const *sg, int k, double *Pa, double *Pb,
         tpn_lim const **lim, tpn_lim const **hi, double *E, double *E_hi)
 {
+    if (sg->full) {
+        return 0;
+    }
     if (sg->nint == 1) {
         *Pa = sg->S0 + sg->h_in;
         *Pb = ownedEnd(sg);
@@ -446,12 +462,12 @@ static inline int tpnPiece(tpn_seg const *sg, int k, double *Pa, double *Pb,
     if (k >= TPN_NSUB) {
         return tpnIntPart(sg, k - TPN_NSUB, Pa, Pb, lim, hi, E, E_hi);
     }
-    if (sg->h_in <= 0.0) {
+    if (sg->h_in <= 0.0 || k >= sg->nsub) {
         return 0;
     }
-    *Pa = ownedStart(sg) + 2.0 * sg->h_in * k / TPN_NSUB;
-    *Pb = k == TPN_NSUB - 1 ? sg->S0 + sg->h_in
-        : ownedStart(sg) + 2.0 * sg->h_in * (k + 1) / TPN_NSUB;
+    *Pa = ownedStart(sg) + (sg->h_pre + sg->h_in) * k / sg->nsub;
+    *Pb = k == sg->nsub - 1 ? sg->S0 + sg->h_in
+        : ownedStart(sg) + (sg->h_pre + sg->h_in) * (k + 1) / sg->nsub;
     *lim = &sg->lim_sub[k];
     *hi = &sg->lim_sub_hi[k];
     *E = sg->E_sub[k];
