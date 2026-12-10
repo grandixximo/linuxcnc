@@ -1675,7 +1675,14 @@ static double chooseJerk(TP_STRUCT const *tp, tpn_step const *st)
          * only push the acceleration further past the cap. */
         lo = jlo;
         hi = jhi;
-        for (k = 0; k < TPN_BISECT; k++) {
+        /* The speeds of the table say nothing of a stop further on than
+         * the table reaches, where the brake to it is longer than that:
+         * a motion speeding up along the edge of what the envelopes
+         * carry may fail them by a hair from one cycle to the next, and
+         * would speed up on. Its acceleration is released at the full
+         * jerk instead, which keeps it on the brake it was following. */
+        int release = tpn.cur_a > 0.0;
+        for (k = release ? TPN_BISECT : 0; k < TPN_BISECT; k++) {
             double mid = k ? 0.5 * (lo + hi) : hi;
             int ok = 1;
             stepState(mid, dt, &n);
