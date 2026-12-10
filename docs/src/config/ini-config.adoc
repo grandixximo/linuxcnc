@@ -988,6 +988,16 @@ The `ARC_BLEND_` settings tune the default trajectory planner, `tpmod`. The `tpn
   The <<gcode:g64,G64 R word>> divides it: R0.5 leaves out humps up to twice as long.
   A speed-up just before a stop is kept.
   Only the `tpnextmod` trajectory planner honors it.
+* `CHAIN_SMOOTH_ANGLE = 0.0` - (((CHAIN SMOOTH ANGLE))) CAM writes a curve as a run of short straight moves.
+  Blended one corner at a time, each corner is a small curve of its own between straight stretches, and the jerk limit holds the speed down at every one of them.
+  With this set, feed moves in a row that turn by less than this many degrees at each corner are smoothed together into one curve, which the motion follows at the speed the curve as a whole allows.
+  The curve keeps within the <<gcode:g64,G64 P tolerance>> of the programmed moves and does not pass through their end points; a corner where it would not fit the tolerance is blended on its own.
+  A sharper corner, an arc, a rapid, an exact stop or any move that is not a straight feed move in X, Y and Z ends the run.
+  0 (the default) turns it off; 20 to 30 is a typical value, 90 the highest.
+  It needs G64 with a P tolerance, and only the `tpnextmod` trajectory planner honors it.
+* `CHAIN_SMOOTH_LENGTH = 20.0` - (((CHAIN SMOOTH LENGTH))) The longest move, in machine units, that `CHAIN_SMOOTH_ANGLE` takes into a run.
+  A longer move is meant as a straight line and is blended at its corners only.
+  The default is 20 mm, which is 0.7874 on a machine with `LINEAR_UNITS = inch`; 0 sets no limit.
 * `SINGULAR_MODE = STOP` - (((SINGULAR MODE))) What the `tpnextmod` trajectory planner does with a move that passes a singular pose of the kinematics, where a joint could follow the path only at less than `SINGULAR_FLOOR` of the programmed feed.
   `STOP` (the default) refuses the move when it is queued, with an error naming its line and the joint, and the motion stops before it.
   `FLOOR` runs the move at `SINGULAR_FLOOR` of its feed there, faster than that joint's limits allow, with a message naming its line and the joint.

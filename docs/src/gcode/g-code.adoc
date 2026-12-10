@@ -2434,6 +2434,9 @@ G64 <P- <Q-> <R->>
   If Q is not specified then it will have the same behavior as before
   and use the value of P-.
   Set Q to zero to disable the 'Naive CAM Detector'.
+  With the `tpnextmod` trajectory planner, a run of short lines that
+  turn a little at each corner is smoothed into one curve within P-
+  when <<sub:ini:sec:traj,[TRAJ]CHAIN_SMOOTH_ANGLE>> is set.
 
 === G64 R: planner selection (((G64 R Planner)))
 
