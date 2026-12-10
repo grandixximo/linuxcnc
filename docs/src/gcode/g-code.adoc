@@ -2435,6 +2435,9 @@ G64 <P- <Q-> <R->> <E->
   If Q is not specified then it will have the same behavior as before
   and use the value of P-.
   Set Q to zero to disable the 'Naive CAM Detector'.
+  With the `tpnextmod` trajectory planner, a run of short lines that
+  turn a little at each corner is smoothed into one curve within P-
+  when <<sub:ini:sec:traj,[TRAJ]CHAIN_SMOOTH_ANGLE>> is set.
 * 'G64 P- E-' - blending with a tolerance for the angular axes too.
   P- bounds the linear axes (X, Y, Z, U, V, W, or whichever axes
   `[AXIS_<letter>]TYPE` makes linear) and E- bounds the angular axes (A, B, C
