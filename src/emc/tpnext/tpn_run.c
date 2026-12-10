@@ -2045,7 +2045,7 @@ static int deadbeatOk(int N, double dt, double A)
  * here and the stop. An envelope that comes from the ramp to this stop
  * is the brake itself; one from another ramp is met with the
  * deceleration ramped out below it, and a cap with no ramp is kept. */
-static int deadbeatCross(int N, double dt, tpn_step const *st)
+static int deadbeatCross(int N, double dt, tpn_step const *st, double over)
 {
     double s = cx, v = tpn.cur_v, a = tpn.cur_a;
     double A = st->A, J = st->J;
@@ -2075,7 +2075,7 @@ static int deadbeatCross(int N, double dt, tpn_step const *st)
                 return 0;
             }
         }
-        if (fabs(a1) > A * (1.0 + 1e-6) || fabs(j) > 1.03 * J) {
+        if (fabs(a1) > A * (1.0 + 1e-6) || fabs(j) > over * J) {
             return 0;
         }
         A = An;
@@ -2132,17 +2132,23 @@ static int finishStop(TP_STRUCT const *tp, tpn_step const *st, double *j)
     if (N > TPN_DB_MAX - 2) {
         return 0;
     }
-    for (; N <= TPN_DB_MAX && N <= Nmax; N++) {
-        if (N < 3) {
-            continue;
-        }
-        if (deadbeat(d, tpn.cur_v, tpn.cur_a, N, dt, nph, pj, pt, db_seq) <= 1.03 * st->J
-                && deadbeatOk(N, dt, st->A) && deadbeatCross(N, dt, st)) {
-            db_n = N;
-            db_i = 1;
-            db_S = st->Sstop;
-            *j = db_seq[0];
-            return 1;
+    /* within the jerk limit if a few cycles more do it, else by the
+     * little over it that landing on a cycle may take */
+    int N0 = N, pass;
+    for (pass = 0; pass < 2; pass++) {
+        double over = pass ? 1.03 : 1.0;
+        for (N = N0; N <= TPN_DB_MAX && N <= Nmax; N++) {
+            if (N < 3) {
+                continue;
+            }
+            if (deadbeat(d, tpn.cur_v, tpn.cur_a, N, dt, nph, pj, pt, db_seq) <= over * st->J
+                    && deadbeatOk(N, dt, st->A) && deadbeatCross(N, dt, st, over)) {
+                db_n = N;
+                db_i = 1;
+                db_S = st->Sstop;
+                *j = db_seq[0];
+                return 1;
+            }
         }
     }
     return 0;
