@@ -581,9 +581,6 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
     (void)steer;
     (void)acc;
     (void)ini_maxjerk;
-    /* the swing of a line beside a pole: canon sends none to a planner
-     * that bounds the joints, which slows for the swing itself */
-    (void)warp;
     unsigned shape = takeShape();
     if (!tp) {
         return TP_ERR_FAIL;
@@ -596,7 +593,15 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
     if (tpnLineInit(&sg->geom, &tp->goalPos, &end)) {
         return TP_ERR_ZERO_LENGTH;
     }
-    applyShape(&sg->geom, shape);
+    /* A line beside a pole that canon sends run by the angle of the
+     * swing: its feed and its length are those of that progress. Not on a
+     * move that follows the spindle, as tp. */
+    if (warp && warp[2] > 0.0 && warp[1] > warp[0] && tp->synchronized == TC_SYNC_NONE
+            && warp[0] > -0.5 * M_PI && warp[1] < 0.5 * M_PI) {
+        tpnLineWarp(&sg->geom, warp[0], warp[1], warp[2]);
+    } else {
+        applyShape(&sg->geom, shape);
+    }
     int res = tpnAddSegment(tp, sg, canon_motion_type, vel, ini_maxvel, vlimit_scale,
             enables, atspeed, indexer_jnum, tag);
     if (res == TP_ERR_OK) {
@@ -937,6 +942,12 @@ static void updateStatus(TP_STRUCT * const tp, tpn_vec const *d1)
     tpn.emcmotStatus->enables_queued = sg->enables;
     tpn.emcmotStatus->requested_vel = sg->vreq;
     tpn.emcmotStatus->current_vel = tpn.cur_v;
+    if (tpnWarped(&sg->geom)) {
+        /* along the line, as on any other */
+        double rate, share = tpnWarpShare(&sg->geom, tpn.cur_s - sg->S0, &rate);
+        tpn.emcmotStatus->distance_to_go = (rev ? share : 1.0 - share) * sg->geom.wlen;
+        tpn.emcmotStatus->current_vel = tpn.cur_v * rate * sg->geom.wlen;
+    }
     tpn.emcmotStatus->current_acc = tpn.cur_a;
     tpn.emcmotStatus->current_jerk = tpn.cur_j;
     tpn.emcmotStatus->spindleSync = tpnSyncOn();

@@ -861,6 +861,13 @@ static int jacobianAt(double const *q, tpn_vec const *p, double J[][TPN_NAX])
 #define TPN_JHALVE_DEPTH 5
 #define TPN_JHALVE_CALLS 24
 #define TPN_JPTS (TPN_JANCH_MAX + 2 + TPN_JHALVE_CALLS)
+/* A joint's rate that bends between three points is followed to its peak:
+ * from this share of the joint's limit at the move's speed, in at most
+ * this many halvings, and the move is sampled again through at most this
+ * many peaks the points did not show. */
+#define TPN_JPEAK_FLOOR 1e-5
+#define TPN_JPEAK_STEPS 32
+#define TPN_JPEAK_MAX 2
 
 /* the points along a move where q' is known, in order */
 static struct {
@@ -870,6 +877,20 @@ static struct {
     /* joints and Jacobian at the last point, for carrying on */
     double q[TPN_NJ], J[TPN_NJ][TPN_NAX];
     tpn_vec p;
+    /* q' is read from the inverse along the path, see pathPoint() */
+    int path;
+    /* the Jacobian did not tell the joints' rates: read them that way */
+    int doubt;
+    /* the step q' is differenced over along the path */
+    double h;
+    /* 1 + the joint whose rate between point i - 1 and point i the points
+     * do not tell, 0 for none; and the same for the next point added */
+    int lost[TPN_JPTS], lost_next;
+    /* the joints at each point, to seed the inverse from */
+    double qs[TPN_JPTS][TPN_NJ];
+    /* where a joint's rate peaks between the points, and the joint */
+    double peak[TPN_JPEAK_MAX];
+    int peak_j[TPN_JPEAK_MAX], npeak;
 } jp;
 
 static void jpAdd(double u, double const *qd, double const *q, double J[][TPN_NAX],
@@ -879,13 +900,116 @@ static void jpAdd(double u, double const *qd, double const *q, double J[][TPN_NA
     jp.u[jp.n] = u;
     for (j = 0; j < tpn.jl.n; j++) {
         jp.qd[jp.n][j] = qd[j];
-        jp.q[j] = q[j];
+        jp.q[j] = jp.qs[jp.n][j] = q[j];
         for (a = 0; a < TPN_NAX; a++) {
             jp.J[j][a] = J[j][a];
         }
     }
     jp.p = *p;
+    jp.lost[jp.n] = jp.lost_next;
+    jp.lost_next = 0;
     jp.n++;
+}
+
+/* A Jacobian differenced from the inverse across each pose axis steps
+ * over a pole that is nearer than its step and reads a joint turning half
+ * round, and on the pole it reads that of every pose axis; and a joint
+ * that peaks between two points, however many are put between, is not in
+ * the rates at the points. Where the Jacobian does not give the rate the
+ * joints have along the move at one of its ends, or the points run out
+ * with a joint still turning fast, the move is read again from the
+ * inverse along the path itself: seeded from point to point, so that it
+ * stays on the solution the joints follow, q' the difference either side
+ * of a point and at an end of the move the one on the inside, so that a
+ * move onto or off a pole has the rate it arrives or leaves with. A line
+ * run by the angle of a swing is always read so. */
+static int inverseAt(tpn_geom const *g, double u, double *q)
+{
+    tpn_vec p;
+    EmcPose pose;
+    tpnGeomEval(g, u, &p, 0, 0);
+    tpnPoseFromVec(&pose, &p);
+    return tpn.kins.inverse(&pose, q);
+}
+
+/* q' at u; q holds the joints at the last point, or with have those at u
+ * already, and is left with those at u. The difference stops short of the
+ * end of the move: on a pole the inverse leaves the joint that turns
+ * there where its seed has it, which is not where it was heading. At the
+ * start that is a turn the joints do make. */
+static int pathPoint(tpn_geom const *g, double u, int have, double *q, double *qd)
+{
+    double h = jp.h, ua = tpnMax(u - h, 0.0), ub = tpnMin(u + h, g->L - 0.25 * h);
+    double qa[TPN_NJ], qb[TPN_NJ];
+    int j;
+    if (ub <= ua) {
+        return -1;
+    }
+    if (have) {
+        for (j = 0; j < TPN_NJ; j++) {
+            qa[j] = q[j];
+        }
+        if (ua != u && inverseAt(g, ua, qa) != 0) {
+            return -1;
+        }
+        for (j = 0; j < TPN_NJ; j++) {
+            qb[j] = ub > u ? q[j] : qa[j];
+        }
+        if (inverseAt(g, ub, qb) != 0) {
+            return -1;
+        }
+    } else {
+        /* on the way from the last point: ua, then u and ub in order */
+        if (inverseAt(g, ua, q) != 0) {
+            return -1;
+        }
+        for (j = 0; j < TPN_NJ; j++) {
+            qa[j] = qb[j] = q[j];
+        }
+        if (ub < u && inverseAt(g, ub, qb) != 0) {
+            return -1;
+        }
+        if (ub < u) {
+            for (j = 0; j < TPN_NJ; j++) {
+                q[j] = qb[j];
+            }
+        }
+        if (inverseAt(g, u, q) != 0) {
+            return -1;
+        }
+        if (ub >= u) {
+            for (j = 0; j < TPN_NJ; j++) {
+                qb[j] = q[j];
+            }
+            if (ub > u && inverseAt(g, ub, qb) != 0) {
+                return -1;
+            }
+        }
+    }
+    for (j = 0; j < tpn.jl.n; j++) {
+        qd[j] = (qb[j] - qa[j]) / (ub - ua);
+    }
+    return 0;
+}
+
+/* Does a joint that matters at the feed vmax move over the interval du,
+ * from qa to qb, other than its rates at both ends say (a and b): it
+ * peaks or jumps between them. Its number + 1, or 0. */
+static int jointStray(double const *qa, double const *qb, double const *a, double const *b,
+        double du, double vmax)
+{
+    int j;
+    for (j = 0; j < tpn.jl.n; j++) {
+        double moved = qb[j] - qa[j], told = 0.5 * (a[j] + b[j]) * du;
+        double m = tpnMax(fabs(moved), fabs(told));
+        if (m * vmax < 0.5 * tpn.jl.vel[j] * du) {
+            continue;
+        }
+        if (fabs(moved - told) > 0.25 * m) {
+            return j + 1;
+        }
+    }
+    return 0;
 }
 
 /* q' = J P' at u, the joints carried from the last point by the mean of
@@ -949,26 +1073,78 @@ static int jointFast(double const *a, double const *b, double du, double vmax)
     return 0;
 }
 
-/* the points between the last one and ub (q' = qdb) the joints need */
-static int jointHalve(tpn_geom const *g, double ub, double const *qdb, double vmax, int depth)
+/* The points between the last one and ub (q' = qdb, joints qb where q'
+ * is read along the path) the joints need. Where the points run out with
+ * a joint still moving other than its rates say, the interval is marked:
+ * its rate there is not known, and jointParts() takes it for singular. */
+static int jointHalve(tpn_geom const *g, double ub, double const *qdb, double const *qb,
+        double vmax, int depth)
 {
     static double qs[TPN_JHALVE_DEPTH][TPN_NJ], qds[TPN_JHALVE_DEPTH][TPN_NJ];
     static double Js[TPN_JHALVE_DEPTH][TPN_NJ][TPN_NAX];
     double ua = jp.u[jp.n - 1];
+    double qe[TPN_NJ], qde[TPN_NJ];
     tpn_vec p;
-    if (depth >= TPN_JHALVE_DEPTH || jp.calls >= TPN_JHALVE_CALLS
-            || !jointFast(jp.qd[jp.n - 1], qdb, ub - ua, vmax)) {
+    int j, stray = jp.path ? jointStray(jp.q, qb, jp.qd[jp.n - 1], qdb, ub - ua, vmax) : 0;
+    int peak = 0;
+    double um = 0.5 * (ua + ub);
+    for (j = 0; j < jp.npeak; j++) {
+        /* a peak the points did not show becomes a point */
+        if (jp.peak[j] > ua + 1e-9 * g->L && jp.peak[j] < ub - 1e-9 * g->L) {
+            peak = jp.peak_j[j] + 1;
+            um = jp.peak[j];
+            break;
+        }
+    }
+    if (!stray && !peak && !jointFast(jp.qd[jp.n - 1], qdb, ub - ua, vmax)) {
         return 0;
     }
-    double um = 0.5 * (ua + ub);
+    if (depth >= TPN_JHALVE_DEPTH || jp.calls >= TPN_JHALVE_CALLS) {
+        jp.lost_next = stray ? stray : peak;
+        jp.doubt = 1;
+        return 0;
+    }
+    if (jp.path) {
+        int had = jp.n;
+        for (j = 0; j < TPN_NJ; j++) {
+            qs[depth][j] = jp.q[j];
+        }
+        if (pathPoint(g, um, 0, qs[depth], qds[depth]) != 0) {
+            return -1;
+        }
+        jp.calls++;
+        if (jointHalve(g, um, qds[depth], qs[depth], vmax, depth + 1) != 0) {
+            return -1;
+        }
+        if (jp.n > had) {
+            /* again from the nearest point: the joints here may be on
+             * another solution seen from there */
+            for (j = 0; j < TPN_NJ; j++) {
+                qs[depth][j] = jp.q[j];
+            }
+            if (pathPoint(g, um, 0, qs[depth], qds[depth]) != 0) {
+                return -1;
+            }
+        }
+        tpnGeomEval(g, um, &p, 0, 0);
+        jpAdd(um, qds[depth], qs[depth], Js[depth], &p);
+        /* and the end of the interval from the point just added */
+        for (j = 0; j < TPN_NJ; j++) {
+            qe[j] = jp.q[j];
+        }
+        if (pathPoint(g, ub, 0, qe, qde) != 0) {
+            return -1;
+        }
+        return jointHalve(g, ub, qde, qe, vmax, depth + 1);
+    }
     if (jointPoint(g, um, qs[depth], Js[depth], qds[depth], &p) != 0) {
         return -1;
     }
-    if (jointHalve(g, um, qds[depth], vmax, depth + 1) != 0) {
+    if (jointHalve(g, um, qds[depth], 0, vmax, depth + 1) != 0) {
         return -1;
     }
     jpAdd(um, qds[depth], qs[depth], Js[depth], &p);
-    return jointHalve(g, ub, qdb, vmax, depth + 1);
+    return jointHalve(g, ub, qdb, 0, vmax, depth + 1);
 }
 
 /* at most TPN_NINT parts, each a run of the intervals between points */
@@ -1002,6 +1178,10 @@ static void jointParts(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp, 
             m3[i][j] = c3;
             m1[i][j] = tpnMax(fabs(jp.qd[i][j]), fabs(jp.qd[i + 1][j])) + 0.125 * h * h * out;
             m2[i][j] = fabs(jp.qd[i + 1][j] - jp.qd[i][j]) / h + 0.5 * h * c3;
+            if (jp.lost[i + 1] == j + 1) {
+                /* no speed is known to be slow enough for it here */
+                m1[i][j] = TPN_BIG;
+            }
         }
     }
     /* the speed each interval allows its joints, and its time at it */
@@ -1136,17 +1316,103 @@ static void jointReach(tpn_geom const *g, tpn_jend const *head, tpn_jend const *
     }
 }
 
-/* Joint bounds over the whole move sg in jb and over each of its nint
- * parts in jbp, from u_int[k] to u_int[k + 1], and the joint model at its
- * start (tpn.jhead) and end (tail). Nonzero if the kinematics cannot
- * answer somewhere along it. */
-static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp, int *nint,
-        double *u_int, double *hin, double *hout, tpn_jend *tail, double *qend)
+/* jointAnchors() with q' from the Jacobian, or with path from the inverse
+ * along the path; 1 where the Jacobian is asked for and does not tell the
+ * joints' rates. */
+/* The fastest joint j goes near point i, which its rate bends at: 1 and
+ * the place in us if that is faster than the points show and fast enough
+ * to count. The rate of a joint that swings past a pole climbs toward it
+ * from far off, and the points may all lie on the slopes. */
+static int jointPeak(tpn_geom const *g, int i, int j, double vmax, double *us)
+{
+    double l = jp.u[i - 1], b = jp.u[i], r = jp.u[i + 1];
+    double rb = fabs(jp.qd[i][j]), m0, tol = 1e-9 * g->L;
+    int step, k;
+    if (fabs(jp.qd[i - 1][j]) > rb) {
+        rb = fabs(jp.qd[i - 1][j]);
+        r = b;
+        b = l;
+    }
+    if (fabs(jp.qd[i + 1][j]) > rb) {
+        rb = fabs(jp.qd[i + 1][j]);
+        l = jp.u[i];
+        b = r = jp.u[i + 1];
+    }
+    m0 = rb;
+    for (step = 0; step < TPN_JPEAK_STEPS; step++) {
+        double um[2] = { 0.5 * (l + b), 0.5 * (b + r) }, best = rb;
+        int which = -1;
+        for (k = 0; k < 2; k++) {
+            double q[TPN_NJ], qd[TPN_NJ];
+            int a;
+            if (k == 0 ? b - l < tol : r - b < tol) {
+                continue;
+            }
+            for (a = 0; a < TPN_NJ; a++) {
+                q[a] = jp.qs[i - 1][a];
+            }
+            if (pathPoint(g, um[k], 0, q, qd) != 0) {
+                return 0;
+            }
+            if (fabs(qd[j]) > best) {
+                best = fabs(qd[j]);
+                which = k;
+            }
+        }
+        if (which < 0 || best < rb * (1.0 + 1e-3)) {
+            return 0;
+        }
+        if (which == 0) {
+            r = b;
+        } else {
+            l = b;
+        }
+        b = um[which];
+        rb = best;
+        if (rb > 1.5 * m0 && rb * vmax > 0.1 * tpn.jl.vel[j]) {
+            *us = b;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Nonzero if a joint's rate peaks between the points sampled, higher than
+ * they show: the peak is noted for the next sampling. */
+static int jointHidden(tpn_geom const *g, double vmax)
+{
+    int i, j, N = jp.n - 1;
+    if (jp.npeak >= TPN_JPEAK_MAX) {
+        return 0;
+    }
+    for (i = 1; i < N; i++) {
+        double t = (jp.u[i] - jp.u[i - 1]) / (jp.u[i + 1] - jp.u[i - 1]);
+        for (j = 0; j < tpn.jl.n; j++) {
+            double a = jp.qd[i - 1][j], b = jp.qd[i][j], c = jp.qd[i + 1][j];
+            double m = tpnMax(fabs(b), tpnMax(fabs(a), fabs(c))), us;
+            if (m * vmax < TPN_JPEAK_FLOOR * tpn.jl.vel[j]
+                    || fabs(b - a - (c - a) * t) < 0.1 * m) {
+                continue;
+            }
+            if (jointPeak(g, i, j, vmax, &us)) {
+                jp.peak[jp.npeak] = us;
+                jp.peak_j[jp.npeak++] = j;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int jointSample(tpn_seg const *sg, double vmax, int path, tpn_jb *jb, tpn_jb *jbp,
+        int *nint, double *u_int, double *hin, double *hout, tpn_jend *tail, double *qend)
 {
     static double Jh[3][TPN_NJ][TPN_NAX], Jt[3][TPN_NJ][TPN_NAX];
     tpn_geom const *g = &sg->geom;
     double q[TPN_NJ], qd[TPN_NJ], rot = 0.0;
     int n = tpn.jl.n, K, k, j, a;
+    int warped = tpnWarped(g);
+    int seeded = tpn.jseed_valid && tpn.q_len > 0;
 
     for (a = 0; a < TPN_NAX; a++) {
         if (tpn.ang_mask & (1u << a)) {
@@ -1154,22 +1420,31 @@ static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp,
         }
     }
     K = 3 + (int)ceil(rot * TPN_JANCH_DEG + g->L * TPN_JANCH_LEN);
+    if (warped) {
+        /* an anchor every few degrees of the swing */
+        K = 3 + (int)ceil((g->wto - g->wfrom) * 36.0 / M_PI);
+    }
     if (K > TPN_JANCH_MAX) {
         K = TPN_JANCH_MAX;
     }
     double du = g->L / K;
-    if (tpn.jseed_valid && tpn.q_len > 0) {
+    for (j = 0; j < TPN_NJ; j++) {
+        q[j] = 0.0;
+    }
+    if (seeded) {
         for (j = 0; j < n; j++) {
             q[j] = tpn.jseed[j];
         }
     } else if (tpn.kins.joint_pos) {
         tpn.kins.joint_pos(q);
-    } else {
-        for (j = 0; j < n; j++) {
-            q[j] = 0.0;
-        }
     }
     jp.n = jp.calls = 0;
+    jp.lost_next = 0;
+    jp.doubt = 0;
+    jp.path = path;
+    /* a share of the angle along a line run by the angle of a swing, and
+     * of the gap between anchors on a short move */
+    jp.h = warped ? 1e-4 * g->L : tpnMin(1e-4, 0.25 * du);
     for (k = 0; k <= K; k++) {
         tpn_vec p, d1;
         EmcPose pose;
@@ -1177,69 +1452,93 @@ static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp,
         double u = k == K ? g->L : du * k;
         int exact = 1;
         tpnGeomEval(g, u, &p, &d1, 0);
-        if (k == 0 && tpn.jseed_valid && tpn.q_len > 0) {
-            /* the previous move ended here */
-        } else if (k == K && tpn.kins.end_joints) {
-            /* motion checked this endpoint against the joint limits and
-             * kept the joints, seeded from the queue end as here */
-            double qm[TP_KINS_MAX_JOINTS];
-            tpnPoseFromVec(&pose, &p);
-            if (tpn.kins.end_joints(&pose, qm)) {
-                for (j = 0; j < n; j++) {
-                    q[j] = qm[j];
+        tpnPoseFromVec(&pose, &p);
+        if (k == 0) {
+            /* the previous move ended here, or the machine stands here */
+            if (!seeded && tpn.kins.inverse(&pose, q) != 0) {
+                return -1;
+            }
+        }
+        if (jp.path) {
+            /* the joints follow the path from point to point */
+            int had = jp.n;
+            if (pathPoint(g, u, k == 0, q, qd) != 0) {
+                return -1;
+            }
+            if (k > 0) {
+                if (jointHalve(g, u, qd, q, vmax, 0) != 0) {
+                    return -1;
                 }
+                if (jp.n > had) {
+                    for (j = 0; j < TPN_NJ; j++) {
+                        q[j] = jp.q[j];
+                    }
+                    if (pathPoint(g, u, 0, q, qd) != 0) {
+                        return -1;
+                    }
+                }
+            }
+            /* the Jacobian only for the blends at the ends, which a line
+             * run by the angle of a swing has none of */
+            if (!warped && (k < 3 || k >= K - 2)) {
+                if (k == 0 && seeded && tpn.jtail.valid) {
+                    for (j = 0; j < n; j++) {
+                        for (a = 0; a < TPN_NAX; a++) {
+                            Jk[j][a] = tpn.jtail.J[j][a];
+                        }
+                    }
+                } else if (jacobianAt(q, &p, Jk) != 0) {
+                    return -1;
+                }
+            }
+            jpAdd(u, qd, q, Jk, &p);
+            if (k == K && tpn.kins.end_joints) {
+                /* motion checked this endpoint against the joint limits
+                 * and kept the joints: the next move is seeded from them */
+                double qm[TP_KINS_MAX_JOINTS];
+                if (tpn.kins.end_joints(&pose, qm)) {
+                    for (j = 0; j < n; j++) {
+                        q[j] = qm[j];
+                    }
+                }
+            }
+        } else {
+            if (k == 0) {
+                /* above */
+            } else if (k == K && tpn.kins.end_joints) {
+                /* motion checked this endpoint against the joint limits and
+                 * kept the joints, seeded from the queue end as here */
+                double qm[TP_KINS_MAX_JOINTS];
+                if (tpn.kins.end_joints(&pose, qm)) {
+                    for (j = 0; j < n; j++) {
+                        q[j] = qm[j];
+                    }
+                } else if (tpn.kins.inverse(&pose, q) != 0) {
+                    return -1;
+                }
+            } else if (k < K) {
+                /* between the ends q only places the Jacobian: carry it along
+                 * the path instead of paying an inverse, which may iterate */
+                exact = 0;
             } else if (tpn.kins.inverse(&pose, q) != 0) {
                 return -1;
             }
-        } else if (k > 0 && k < K) {
-            /* between the ends q only places the Jacobian: carry it along
-             * the path instead of paying an inverse, which may iterate */
-            exact = 0;
-        } else {
-            tpnPoseFromVec(&pose, &p);
-            if (tpn.kins.inverse(&pose, q) != 0) {
-                return -1;
-            }
-        }
-        if (k == 0 && tpn.jseed_valid && tpn.q_len > 0 && tpn.jtail.valid) {
-            /* and left its Jacobian there */
-            for (j = 0; j < n; j++) {
-                for (a = 0; a < TPN_NAX; a++) {
-                    Jk[j][a] = tpn.jtail.J[j][a];
+            if (k == 0 && seeded && tpn.jtail.valid) {
+                /* and left its Jacobian there */
+                for (j = 0; j < n; j++) {
+                    for (a = 0; a < TPN_NAX; a++) {
+                        Jk[j][a] = tpn.jtail.J[j][a];
+                    }
                 }
-            }
-        } else if (!exact) {
-            if (jointPoint(g, u, q, Jk, qd, &p) != 0) {
-                return -1;
-            }
-            jp.calls--;
-        } else if (jacobianAt(q, &p, Jk) != 0) {
-            return -1;
-        }
-        if (exact) {
-            for (j = 0; j < n; j++) {
-                double s = 0.0;
-                for (a = 0; a < TPN_NAX; a++) {
-                    s += Jk[j][a] * d1.v[a];
-                }
-                qd[j] = s;
-            }
-        }
-        if (k > 0) {
-            int had = jp.n;
-            if (jointHalve(g, u, qd, vmax, 0) != 0) {
-                return -1;
-            }
-            if (jp.n > had && !exact) {
-                /* the joints turned fast on the way: carried here from
-                 * the last point, then set right by the inverse */
+            } else if (!exact) {
                 if (jointPoint(g, u, q, Jk, qd, &p) != 0) {
                     return -1;
                 }
-                tpnPoseFromVec(&pose, &p);
-                if (tpn.kins.inverse(&pose, q) != 0 || jacobianAt(q, &p, Jk) != 0) {
-                    return -1;
-                }
+                jp.calls--;
+            } else if (jacobianAt(q, &p, Jk) != 0) {
+                return -1;
+            }
+            if (exact) {
                 for (j = 0; j < n; j++) {
                     double s = 0.0;
                     for (a = 0; a < TPN_NAX; a++) {
@@ -1248,8 +1547,51 @@ static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp,
                     qd[j] = s;
                 }
             }
+            if (k == 0 || k == K) {
+                /* the joints are known here: do they leave or arrive at
+                 * the rate the Jacobian gives */
+                double qp[TPN_NJ], qdp[TPN_NJ];
+                for (j = 0; j < TPN_NJ; j++) {
+                    qp[j] = q[j];
+                }
+                if (pathPoint(g, u, 1, qp, qdp) != 0) {
+                    return -1;
+                }
+                for (j = 0; j < n; j++) {
+                    double m = tpnMax(fabs(qd[j]), fabs(qdp[j]));
+                    if (m * vmax > 0.1 * tpn.jl.vel[j] && fabs(qd[j] - qdp[j]) > 0.05 * m) {
+                        return 1;
+                    }
+                }
+            }
+            if (k > 0) {
+                int had = jp.n;
+                if (jointHalve(g, u, qd, 0, vmax, 0) != 0) {
+                    return -1;
+                }
+                if (jp.n > had && !exact) {
+                    /* the joints turned fast on the way: carried here from
+                     * the last point, then set right by the inverse */
+                    if (jointPoint(g, u, q, Jk, qd, &p) != 0) {
+                        return -1;
+                    }
+                    if (tpn.kins.inverse(&pose, q) != 0 || jacobianAt(q, &p, Jk) != 0) {
+                        return -1;
+                    }
+                    for (j = 0; j < n; j++) {
+                        double s = 0.0;
+                        for (a = 0; a < TPN_NAX; a++) {
+                            s += Jk[j][a] * d1.v[a];
+                        }
+                        qd[j] = s;
+                    }
+                }
+            }
+            if (jp.doubt) {
+                return 1;
+            }
+            jpAdd(u, qd, q, Jk, &p);
         }
-        jpAdd(u, qd, q, Jk, &p);
         if (k >= K - 2 && k < 3) {
             /* a short move: its first anchors are also its last */
             for (j = 0; j < n; j++) {
@@ -1269,6 +1611,9 @@ static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp,
             }
         }
     }
+    if (jointHidden(g, vmax)) {
+        return 2;
+    }
     jointParts(sg, vmax, jb, jbp, nint, u_int);
     for (j = 0; j < n; j++) {
         /* q''' near the end, as jointParts() took it near the start */
@@ -1278,6 +1623,13 @@ static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp,
         double s1 = (jp.qd[N][j] - jp.qd[N - 1][j]) / h1;
         tail->G2[j] = fabs(s1 - s0) / (0.5 * (h0 + h1)) * TPN_JMARGIN;
         qend[j] = q[j];
+    }
+    if (warped) {
+        /* it blends with nothing, and leaves no model of its ends */
+        tpn.jhead.valid = 0;
+        tail->valid = 0;
+        *hin = *hout = 0.0;
+        return 0;
     }
     /* the Jacobian at both ends and its rate along the move there, to
      * second order */
@@ -1294,6 +1646,24 @@ static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp,
     tail->valid = 1;
     jointReach(g, &tpn.jhead, tail, vmax, hin, hout);
     return 0;
+}
+
+/* Joint bounds over the whole move sg in jb and over each of its nint
+ * parts in jbp, from u_int[k] to u_int[k + 1], and the joint model at its
+ * start (tpn.jhead) and end (tail). Nonzero if the kinematics cannot
+ * answer somewhere along it. */
+static int jointAnchors(tpn_seg const *sg, double vmax, tpn_jb *jb, tpn_jb *jbp, int *nint,
+        double *u_int, double *hin, double *hout, tpn_jend *tail, double *qend)
+{
+    int path = tpnWarped(&sg->geom), r;
+    jp.npeak = 0;
+    do {
+        /* again along the path if the Jacobian is in doubt, or through a
+         * peak the points did not show */
+        r = jointSample(sg, vmax, path, jb, jbp, nint, u_int, hin, hout, tail, qend);
+        path = 1;
+    } while (r > 0);
+    return r;
 }
 
 /* position and first three derivatives of a blend at tau, per unit sigma */
@@ -1706,13 +2076,32 @@ static double cornerTime(tpn_seg const *prev, tpn_seg const *sg, double h, tpn_l
     return tb + sideTime(Vin, vr, A, J, Din) + sideTime(Vout, vr, A, J, Dout);
 }
 
-static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg)
+/* do two moves meet with one tangent, at one rate along it */
+static int runsOn(tpn_seg const *prev, tpn_seg const *sg)
+{
+    tpn_vec p, a, b;
+    double d2 = 0.0, m2 = 0.0;
+    int i;
+    tpnGeomEval(&prev->geom, prev->geom.L, &p, &a, 0);
+    tpnGeomEval(&sg->geom, 0.0, &p, &b, 0);
+    for (i = 0; i < TPN_NAX; i++) {
+        d2 += (b.v[i] - a.v[i]) * (b.v[i] - a.v[i]);
+        m2 += a.v[i] * a.v[i];
+    }
+    return d2 <= 1e-12 * m2;
+}
+
+/* blend sg with the move before it, or have it stop there; hard is set
+ * where the stop is asked for, not chosen */
+static void joinBlend(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg,
+        int *hard)
 {
     int stop = 0;
     sg->S0 = segEnd(prev);
     sg->h_in = 0.0;
     prev->h_out = 0.0;
     sg->stop_in = 0;
+    *hard = 0;
 
     if (prev->term_cond == TC_TERM_COND_STOP || prev->term_cond == TC_TERM_COND_EXACT) {
         stop = 1;
@@ -1725,6 +2114,19 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
     }
     if (prev->sync != sg->sync || prev->tap || prev->joint || sg->joint) {
         stop = 1;
+    }
+    *hard = stop;
+    if (tpnWarped(&prev->geom) || tpnWarped(&sg->geom)) {
+        /* a line run by the angle of a swing blends with nothing */
+        sg->stop_in = 1;
+        return;
+    }
+    if (!stop && tpn.jhead.valid && tpn.jtail.valid && runsOn(prev, sg)) {
+        /* Pieces of one line: a blend would be the line again, and its
+         * joints bounded by a model of them at the cut, where the parts
+         * of the pieces have them as they are along the line. */
+        sg->stop_in = 1;
+        return;
     }
     double hmax = tpnMin(prev->geom.L - prev->h_in, 0.5 * sg->geom.L);
     /* no further than the joint model of the blend holds */
@@ -1905,6 +2307,19 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
     sg->vlimit_bin = prev->vlimit_scale <= 0.0 ? sg->vlimit_scale
         : sg->vlimit_scale <= 0.0 ? prev->vlimit_scale
         : tpnMin(prev->vlimit_scale, sg->vlimit_scale);
+}
+
+/* Two moves that meet with one tangent at one rate need no blend to run
+ * on into one another, as the pieces canon cuts a line into beside a pole
+ * do: where there is none, for a line run by the angle of a swing or for
+ * want of room, they do not stop there either. */
+static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg)
+{
+    int hard;
+    joinBlend(tp, ax, prev, sg, &hard);
+    if (sg->stop_in && !hard && runsOn(prev, sg)) {
+        sg->stop_in = 0;
+    }
 }
 
 void tpnJointRebase(TP_STRUCT const *tp, tpn_seg *sg, const double *start, double vel,
@@ -2088,14 +2503,22 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
         int k, low = 0, floored = 0;
         double vlow = TPN_BIG;
         tpnLimits(&ax, &G, &G1, &G2, vmax, sg->vreq, &axl);
-        double vfloor = tpnMin(singularFraction() * sg->vreq, axl.V);
+        /* the feed of a line run by the angle of a swing is that of its
+         * progress, not of the path: what its joints allow is no measure
+         * of a crawl, only a rate that is not known is */
+        int warped = tpnWarped(&sg->geom);
+        double vfloor = warped ? 1e-9 : tpnMin(singularFraction() * sg->vreq, axl.V);
         tpnLimitsJ(&ax, &G, &G1, &G2, &tpn.jl, &jb, vmax, sg->vreq, &sg->lim_int);
         tpnLimitsJ(&ax, &G, &G1, &G2, &tpn.jl, &jb, vmax, vmax, &sg->lim_int_hi);
         singularFloor(&sg->lim_int, &axl, vfloor);
         singularFloor(&sg->lim_int_hi, &axl, vfloor);
         for (k = 0; k < sg->nint; k++) {
-            tpnLimitsJ(&ax, &G, &G1, &G2, &tpn.jl, &jbp[k], vmax, sg->vreq, &sg->lim_ip[k]);
-            tpnLimitsJ(&ax, &G, &G1, &G2, &tpn.jl, &jbp[k], vmax, vmax, &sg->lim_ip_hi[k]);
+            tpn_vec Gk, G1k, G2k;
+            /* a line run by the angle of a swing bends the axes more the
+             * further from its middle */
+            tpnGeomBoundsPart(&sg->geom, sg->u_int[k], sg->u_int[k + 1], &Gk, &G1k, &G2k);
+            tpnLimitsJ(&ax, &Gk, &G1k, &G2k, &tpn.jl, &jbp[k], vmax, sg->vreq, &sg->lim_ip[k]);
+            tpnLimitsJ(&ax, &Gk, &G1k, &G2k, &tpn.jl, &jbp[k], vmax, vmax, &sg->lim_ip_hi[k]);
             if (sg->lim_ip[k].V < vlow) {
                 vlow = sg->lim_ip[k].V;
                 low = k;
@@ -2103,7 +2526,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
             floored |= singularFloor(&sg->lim_ip[k], &axl, vfloor);
             singularFloor(&sg->lim_ip_hi[k], &axl, vfloor);
         }
-        if (floored || vlow < 0.01 * sg->vreq) {
+        if (floored || (!warped && vlow < 0.01 * sg->vreq)) {
             /* the joint that asks the most speed along the path there */
             int j, jw = 0;
             for (j = 1; j < tpn.jl.n; j++) {

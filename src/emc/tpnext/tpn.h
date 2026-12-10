@@ -98,7 +98,18 @@ typedef struct {
      * p0 to p1, power basis, same ends. */
     unsigned oshape;
     double oc[6][TPN_NOSH];
+    /* A line run by the angle of a swing beside a pole, wto > wfrom: the
+     * point at u is the share (tan(th) - tan(wfrom)) / (tan(wto) -
+     * tan(wfrom)) of the way from p0 to p1, th going evenly from wfrom to
+     * wto with u; g is then the mean rate, and L the line's length times
+     * the stretch canon measured its feed with, wlen without it. */
+    double wfrom, wto, wlen;
 } tpn_geom;
+
+static inline int tpnWarped(tpn_geom const *g)
+{
+    return g->type == TPN_LINE && g->wto > g->wfrom;
+}
 
 /* a blend is followed in TPN_NSUB parts of equal length, each with its
  * own limits, so that only the sharpest part runs at the lowest speed */
@@ -197,6 +208,12 @@ typedef struct {
 void tpnVecFromPose(tpn_vec *v, EmcPose const *p);
 void tpnPoseFromVec(EmcPose *p, tpn_vec const *v);
 int tpnLineInit(tpn_geom *g, EmcPose const *start, EmcPose const *end);
+/* run the line g by the angle of a swing, from and to, its length
+ * stretched */
+void tpnLineWarp(tpn_geom *g, double from, double to, double stretch);
+/* how far along its line a warped line is at u, 0 to 1, and how fast that
+ * goes per unit u */
+double tpnWarpShare(tpn_geom const *g, double u, double *rate);
 /* the chord between the world ends of a point-to-point move whose joint
  * space distance is L */
 void tpnChordInit(tpn_geom *g, EmcPose const *start, EmcPose const *end, double L);
@@ -204,6 +221,9 @@ int tpnArcInit(tpn_geom *g, EmcPose const *start, EmcPose const *end,
         PmCartesian const *center, PmCartesian const *normal, int turn);
 void tpnGeomEval(tpn_geom const *g, double u, tpn_vec *p, tpn_vec *d1, tpn_vec *d2);
 void tpnGeomBounds(tpn_geom const *g, tpn_vec *G, tpn_vec *G1, tpn_vec *G2);
+/* the same over the part from ua to ub, where the move can tell */
+void tpnGeomBoundsPart(tpn_geom const *g, double ua, double ub, tpn_vec *G, tpn_vec *G1,
+        tpn_vec *G2);
 /* bend the rotary axes of g to the quintic with rates d and second
  * derivatives dd per unit s at the start (0) and end (1), for axes in mask */
 void tpnGeomShape(tpn_geom *g, unsigned mask, double const d0[TPN_NOSH],
