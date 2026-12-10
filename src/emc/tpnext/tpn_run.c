@@ -774,15 +774,26 @@ static int landOk(double v1, double a1, double d, tpn_con const *c, double Ln,
             }
             t = tpnMax(0.0, tpnMin(tr, t - f / df));
         }
-        double vS = v1 + a1 * t + 0.5 * sj * t * t, aS = a1 + sj * t;
+        /* The step that crosses S runs its whole cycle under the lower
+         * jerk limit of the two pieces, gather(): the ramp is no steeper
+         * than that from the start of that cycle to its end past S. */
+        double Jc = tpnMin(Jr, c->Jentry);
+        double t0 = floor(t / g_dt + 1e-9) * g_dt;
+        double v0 = v1 + a1 * t0 + 0.5 * sj * t0 * t0, a0 = a1 + sj * t0;
+        double p0 = v1 * t0 + 0.5 * a1 * t0 * t0 + sj * t0 * t0 * t0 / 6.0;
+        double tc = tpnMin(g_dt, fabs(a0) / Jc);
+        sj = a1 > 0.0 ? -Jc : Jc;
+        double vS = v0 + a0 * tc + 0.5 * sj * tc * tc, aS = a0 + sj * tc;
+        double over = tpnMax(p0 + v0 * tc + 0.5 * a0 * tc * tc + sj * tc * tc * tc / 6.0
+                + vS * (g_dt - tc) - d, 0.0);
         if (-aS > r->A / TPN_BRAKE_SCALE + 1e-9
-                || !accDownOk(vS, aS, r->A / TPN_BRAKE_SCALE, c->Aentry, rJ, Ln)) {
+                || !accDownOk(vS, aS, r->A / TPN_BRAKE_SCALE, c->Aentry, rJ, Ln - over)) {
             return 0;
         }
         if ((aS > 0.0 ? vS + 0.5 * aS * aS / rJ : vS) > r->V + tol) {
             return 0;
         }
-        return rampOk(r, vS, aS, L, r->A, rJ);
+        return rampOk(r, vS, aS, L - over, r->A, rJ);
     }
     if (a1 < 0.0 && v1 - 0.5 * a1 * a1 / J1 <= c->Vh) {
         /* under J1 the brake would reach Vh still decelerating: ramp out
