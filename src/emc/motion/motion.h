@@ -277,6 +277,8 @@ extern "C" {
     int singularStop;          /* refuse a move through a singular pose */
     double singularFloor;      /* fraction of the feed that makes a pose singular */
     double speedHumpTime;      /* s, shorter speed humps are flattened, 0 = off */
+    double chainAngle;         /* degrees, lines turning less are smoothed as a chain, 0 = off */
+    double chainLength;        /* longest line of a smoothed chain, 0 = any */
     double maxFeedScale;
     double ext_offset_vel;	/* velocity for an external axis offset */
     double ext_offset_acc;	/* acceleration for an external axis offset */
@@ -784,6 +786,8 @@ Suggestion: Split this in to an Error and a Status flag register..
         int singularStop;       /* [TRAJ]SINGULAR_MODE = STOP */
         double singularFloor;   /* [TRAJ]SINGULAR_FLOOR */
         double speedHumpTime;   /* [TRAJ]SPEED_HUMP_TIME, s */
+        double chainAngle;      /* [TRAJ]CHAIN_SMOOTH_ANGLE, degrees */
+        double chainLength;     /* [TRAJ]CHAIN_SMOOTH_LENGTH */
         double maxFeedScale;
         int inhibit_probe_jog_error;
         int inhibit_probe_home_error;

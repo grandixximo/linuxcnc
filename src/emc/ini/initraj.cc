@@ -217,7 +217,11 @@ static int loadTraj(const IniFile &ini)
     // What a planner that bounds the joints does with a move through a
     // singular pose, where a joint would need a speed below SINGULAR_FLOOR
     // of the feed: STOP refuses it, FLOOR runs it at that fraction. And
-    // speed humps shorter than SPEED_HUMP_TIME seconds are flattened.
+    // speed humps shorter than SPEED_HUMP_TIME seconds are flattened. Runs
+    // of lines no longer than CHAIN_SMOOTH_LENGTH (0: any) that turn by
+    // less than CHAIN_SMOOTH_ANGLE degrees (0: off) are smoothed as one
+    // curve within the G64 P tolerance. The length defaults to 20 mm, as
+    // MD20170 COMPRESS_BLOCK_PATH_LIMIT of the Sinumerik 828D does.
     static const std::map<const std::string, const int, IniFile::caseless> singularMap = {
         { "STOP",  1 },
         { "FLOOR", 0 },
@@ -232,7 +236,11 @@ static int loadTraj(const IniFile &ini)
     }
     double singularFloor = ini.findRealV("SINGULAR_FLOOR", "TRAJ", 0.001, 1e-6, 1.0);
     double speedHumpTime = ini.findRealV("SPEED_HUMP_TIME", "TRAJ", 0.0, 0.0, 10.0);
-    if (0 != emcSetupTpOptions(singularStop, singularFloor, speedHumpTime)) {
+    double chainAngle = ini.findRealV("CHAIN_SMOOTH_ANGLE", "TRAJ", 0.0, 0.0, 90.0);
+    double chainLength = ini.findRealV("CHAIN_SMOOTH_LENGTH", "TRAJ",
+            20.0 * (linearUnits > 0.0 ? linearUnits : 1.0), 0.0, 1e9);
+    if (0 != emcSetupTpOptions(singularStop, singularFloor, speedHumpTime, chainAngle,
+                chainLength)) {
         print_dbg_config("emcSetupTpOptions");
         return -1;
     }
