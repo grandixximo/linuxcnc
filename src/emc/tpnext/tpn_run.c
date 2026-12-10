@@ -2027,6 +2027,55 @@ static int deadbeatOk(int N, double dt, double A)
     return 1;
 }
 
+/* The sequence keeps to the pieces it crosses on the way to the stop:
+ * their acceleration and jerk limits, and the speed their envelopes
+ * allow where it enters them. The brake curve it replaces is that of the
+ * piece the motion is in, and says nothing of a slower piece between
+ * here and the stop. An envelope that comes from the ramp to this stop
+ * is the brake itself; one from another ramp is met with the
+ * deceleration ramped out below it, and a cap with no ramp is kept. */
+static int deadbeatCross(int N, double dt, tpn_step const *st)
+{
+    double s = cx, v = tpn.cur_v, a = tpn.cur_a;
+    double A = st->A, J = st->J;
+    int k, m = 0;
+    for (k = 0; k < N; k++) {
+        double j = db_seq[k];
+        double s1 = s + v * dt + 0.5 * a * dt * dt + j * dt * dt * dt / 6.0;
+        double v1 = v + a * dt + 0.5 * j * dt * dt, a1 = a + j * dt;
+        double An = A, Jn = J;
+        for (; m < ncon && con[m].S < st->Sstop - 1e-12 && con[m].S <= s1; m++) {
+            tpn_con const *c = &con[m];
+            double vS = tpnMax(v, v1);
+            if (c->Vh <= 0.0) {
+                continue;
+            }
+            An = c->Aentry;
+            Jn = c->Jentry;
+            A = tpnMin(A, An);
+            J = tpnMin(J, Jn);
+            if (c->r.J > 0.0 && c->r.E <= 0.0 && c->r.S >= st->Sstop - 1e-9) {
+                continue;
+            }
+            if (c->r.J > 0.0 && a1 < 0.0) {
+                vS -= 0.5 * a1 * a1 / Jn;
+            }
+            if (vS > c->Vh + Jn * dt * dt) {
+                return 0;
+            }
+        }
+        if (fabs(a1) > A * (1.0 + 1e-6) || fabs(j) > 1.03 * J) {
+            return 0;
+        }
+        A = An;
+        J = Jn;
+        s = s1;
+        v = v1;
+        a = a1;
+    }
+    return 1;
+}
+
 /* Land a stop on a cycle boundary: once the controller rides the brake
  * curve into a stop close enough, replace the rest of the curve by a
  * deadbeat sequence and run it to its end unless the stop moves. */
@@ -2077,7 +2126,7 @@ static int finishStop(TP_STRUCT const *tp, tpn_step const *st, double *j)
             continue;
         }
         if (deadbeat(d, tpn.cur_v, tpn.cur_a, N, dt, nph, pj, pt, db_seq) <= 1.03 * st->J
-                && deadbeatOk(N, dt, st->A)) {
+                && deadbeatOk(N, dt, st->A) && deadbeatCross(N, dt, st)) {
             db_n = N;
             db_i = 1;
             db_S = st->Sstop;
