@@ -752,7 +752,7 @@ static void poseAt(double S, tpn_vec *p, tpn_vec *d1)
     }
     double u = S - sg->S0 + tpn.cur_s_lo;
     if (sg->h_in > 0.0 && S < sg->S0 + sg->h_in) {
-        tpnBlendEval(&sg->bin, tpnMax(u + sg->h_in, 0.0), p, d1);
+        tpnBlendEval(&sg->bin, tpnMax(u + sg->h_pre, 0.0), p, d1);
         return;
     }
     if (u < 0.0) {
