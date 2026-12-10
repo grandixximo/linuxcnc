@@ -65,6 +65,7 @@ int tpnLineInit(tpn_geom *g, EmcPose const *start, EmcPose const *end)
     g->type = TPN_LINE;
     g->flat = 0;
     g->oshape = 0;
+    g->wfrom = g->wto = 0.0;
     tpnVecFromPose(&g->p0, start);
     tpnVecFromPose(&g->p1, end);
     for (i = 0; i < TPN_NAX; i++) {
@@ -86,12 +87,50 @@ void tpnChordInit(tpn_geom *g, EmcPose const *start, EmcPose const *end, double 
     g->type = TPN_LINE;
     g->flat = 0;
     g->oshape = 0;
+    g->wfrom = g->wto = 0.0;
     tpnVecFromPose(&g->p0, start);
     tpnVecFromPose(&g->p1, end);
     g->L = L;
     for (i = 0; i < TPN_NAX; i++) {
         g->g.v[i] = (g->p1.v[i] - g->p0.v[i]) / L;
     }
+}
+
+void tpnLineWarp(tpn_geom *g, double from, double to, double stretch)
+{
+    int i;
+    g->wfrom = from;
+    g->wto = to;
+    g->wlen = g->L;
+    g->L *= stretch;
+    for (i = 0; i < TPN_NAX; i++) {
+        g->g.v[i] /= stretch;
+    }
+}
+
+/* The share F of its line a warped line has covered at t = u / L and its
+ * first three derivatives by t. With th = wfrom + t (wto - wfrom) and
+ * x = tan(th): F = (x - tan(wfrom)) / D, D = tan(wto) - tan(wfrom). */
+static void warpAt(tpn_geom const *g, double t, double *F, double *F1, double *F2, double *F3)
+{
+    double k = g->wto - g->wfrom, x0 = tan(g->wfrom);
+    double D = tan(g->wto) - x0;
+    double x = tan(g->wfrom + tpnMin(tpnMax(t, 0.0), 1.0) * k);
+    double c = 1.0 + x * x;
+    *F = (x - x0) / D;
+    *F1 = k * c / D;
+    *F2 = k * k * 2.0 * x * c / D;
+    *F3 = k * k * k * 2.0 * c * (1.0 + 3.0 * x * x) / D;
+}
+
+double tpnWarpShare(tpn_geom const *g, double u, double *rate)
+{
+    double F, F1, F2, F3;
+    warpAt(g, u / g->L, &F, &F1, &F2, &F3);
+    if (rate) {
+        *rate = F1 / g->L;
+    }
+    return u >= g->L ? 1.0 : F;
 }
 
 int tpnArcInit(tpn_geom *g, EmcPose const *start, EmcPose const *end,
@@ -102,6 +141,7 @@ int tpnArcInit(tpn_geom *g, EmcPose const *start, EmcPose const *end,
     int i;
     g->type = TPN_ARC;
     g->oshape = 0;
+    g->wfrom = g->wto = 0.0;
     tpnVecFromPose(&g->p0, start);
     tpnVecFromPose(&g->p1, end);
     if (pmCircleInit(&c, &start->tran, &end->tran, center, normal, turn)) {
@@ -202,6 +242,22 @@ static void tpnGeomEvalBase(tpn_geom const *g, double u, tpn_vec *p, tpn_vec *d1
         *p = g->p1;
         p = 0;
     }
+    if (tpnWarped(g)) {
+        double F, F1, F2, F3;
+        warpAt(g, u / g->L, &F, &F1, &F2, &F3);
+        for (i = 0; i < TPN_NAX; i++) {
+            if (p) {
+                p->v[i] = g->p0.v[i] + g->g.v[i] * g->L * F;
+            }
+            if (d1) {
+                d1->v[i] = g->g.v[i] * F1;
+            }
+            if (d2) {
+                d2->v[i] = g->g.v[i] * F2 / g->L;
+            }
+        }
+        return;
+    }
     if (g->type == TPN_LINE) {
         for (i = 0; i < TPN_NAX; i++) {
             if (p) {
@@ -280,10 +336,38 @@ static void quinticBounds(double c0, double c1, double c2, double c3, double c4,
     *G2 = m3 / (H * H * H);
 }
 
+/* A warped line bends hardest at the end of a part that is furthest
+ * from the middle of the swing: every derivative of the tangent grows
+ * with the angle either way. */
+void tpnGeomBoundsPart(tpn_geom const *g, double ua, double ub, tpn_vec *G, tpn_vec *G1,
+        tpn_vec *G2)
+{
+    double F, a[3], b[3];
+    int i;
+    if (!tpnWarped(g)) {
+        tpnGeomBounds(g, G, G1, G2);
+        return;
+    }
+    warpAt(g, ua / g->L, &F, &a[0], &a[1], &a[2]);
+    warpAt(g, ub / g->L, &F, &b[0], &b[1], &b[2]);
+    for (i = 0; i < 3; i++) {
+        a[i] = tpnMax(fabs(a[i]), fabs(b[i]));
+    }
+    for (i = 0; i < TPN_NAX; i++) {
+        G->v[i] = fabs(g->g.v[i]) * a[0];
+        G1->v[i] = fabs(g->g.v[i]) * a[1] / g->L;
+        G2->v[i] = fabs(g->g.v[i]) * a[2] / (g->L * g->L);
+    }
+}
+
 /* per axis bounds of |dP/ds|, |d2P/ds2|, |d3P/ds3| over the whole move */
 void tpnGeomBounds(tpn_geom const *g, tpn_vec *G, tpn_vec *G1, tpn_vec *G2)
 {
     int i;
+    if (tpnWarped(g)) {
+        tpnGeomBoundsPart(g, 0.0, g->L, G, G1, G2);
+        return;
+    }
     for (i = 0; i < TPN_NAX; i++) {
         G->v[i] = fabs(g->g.v[i]);
         G1->v[i] = 0.0;
@@ -428,7 +512,13 @@ double tpnGeomDist(tpn_geom const *g, tpn_vec const *q, tpn_vec const *w,
         if (L2 > TPN_TINY) {
             tpn_vec p;
             double u = tpnMin(g->L, tpnMax(0.0, t / L2));
-            if (g->oshape) {
+            if (tpnWarped(g)) {
+                /* the same line, run unevenly: u is along its length here */
+                for (i = 0; i < TPN_NAX; i++) {
+                    p.v[i] = g->p0.v[i] + g->g.v[i] * u;
+                }
+                best = tpnMin(best, weightedDist2(&p, q, w));
+            } else if (g->oshape) {
                 /* bent rotaries: refine from the projection on the chord */
                 best = tpnMin(best, refineDist2(g, q, w, u));
             } else {
