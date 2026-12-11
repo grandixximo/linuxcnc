@@ -22,8 +22,11 @@
 #define TPN_SYNC_LAND 0.02
 /* jerks tried across the range when the lowest misses */
 #define TPN_SCAN 16
-/* halvings of the jerk range: a hair of the limit is not worth more */
+/* halvings of the jerk range: a hair of the limit is not worth more;
+ * fewer where every one checks the whole state, which keeps the bottom
+ * a checked jerk */
 #define TPN_BISECT 18
+#define TPN_BISECT_OK 12
 /* landing plans tried beyond the shortest, in steps */
 #define TPN_LAND_EXTRA 4
 
@@ -1722,7 +1725,7 @@ static double chooseJerk(TP_STRUCT const *tp, tpn_step const *st)
         }
         j = lo;
     } else {
-        for (k = 0; k < TPN_BISECT; k++) {
+        for (k = 0; k < TPN_BISECT_OK; k++) {
             double mid = 0.5 * (lo + hi);
             stepState(mid, dt, &n);
             if (stateOk(&n, st, curmask)) {
