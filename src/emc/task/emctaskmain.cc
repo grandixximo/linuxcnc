@@ -1318,7 +1318,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                                    emcTrajLinearMoveMsg->vlimit_scale,
                                    emcTrajLinearMoveMsg->warp,
                                    emcTrajLinearMoveMsg->steer,
-                                   emcTrajLinearMoveMsg->indexer_jnum);
+                                   emcTrajLinearMoveMsg->indexer_jnum,
+                                   emcTrajLinearMoveMsg->orient_mask,
+                                   emcTrajLinearMoveMsg->orient_shape);
 	break;
     }
 
@@ -1340,7 +1342,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                 emcTrajCircularMoveMsg->vel,
                 emcTrajCircularMoveMsg->ini_maxvel,
                 emcTrajCircularMoveMsg->acc, emcTrajCircularMoveMsg->ini_maxjerk,
-                emcTrajCircularMoveMsg->vlimit_scale);
+                emcTrajCircularMoveMsg->vlimit_scale,
+                emcTrajCircularMoveMsg->orient_mask,
+                emcTrajCircularMoveMsg->orient_shape);
 	break;
     }
 
@@ -1352,7 +1356,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 
     case EMC_TRAJ_SET_TERM_COND_TYPE: {
 	auto emcTrajSetTermCondMsg = reinterpret_cast<EMC_TRAJ_SET_TERM_COND *>(cmd);
-	retval = emcTrajSetTermCond(emcTrajSetTermCondMsg->cond, emcTrajSetTermCondMsg->tolerance);
+	retval = emcTrajSetTermCond(emcTrajSetTermCondMsg->cond, emcTrajSetTermCondMsg->tolerance,
+	                            emcTrajSetTermCondMsg->angular_tolerance);
 	/* G64_R_PLANNER: a G64 R word piggybacks the planner request here so it
 	 * is applied in program order. Sentinels (<0) mean "leave unchanged".
 	 * The message carries INTENT only: 0 = trapezoidal, >=1 = "the smooth
