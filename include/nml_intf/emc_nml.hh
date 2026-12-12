@@ -571,6 +571,8 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
         vlimit_scale(1.0),
         warp{},
         steer{-1, -1, -1},
+        joints{},
+        have_joints(0),
         feed_mode(0),
         indexer_jnum(0)
     {};
@@ -586,6 +588,8 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
     double vlimit_scale;        // see emcmot_command_t
     double warp[3];             // see emcmot_command_t
     double steer[3 * EMCMOT_STEER_JOINTS];  // see emcmot_command_t
+    double joints[EMCMOT_MAX_JOINTS];       // the joints canon walked the move to
+    int have_joints;
     int feed_mode;
     int indexer_jnum;
 };
@@ -604,6 +608,8 @@ class EMC_TRAJ_CIRCULAR_MOVE:public EMC_TRAJ_CMD_MSG {
         acc(0.0),
         ini_maxjerk(0.0),
         vlimit_scale(1.0),
+        joints{},
+        have_joints(0),
         feed_mode(0)
     {};
 
@@ -619,6 +625,8 @@ class EMC_TRAJ_CIRCULAR_MOVE:public EMC_TRAJ_CMD_MSG {
     int type;
     double vel, ini_maxvel, acc, ini_maxjerk;
     double vlimit_scale;        // see emcmot_command_t
+    double joints[EMCMOT_MAX_JOINTS];       // the joints canon walked the move to
+    int have_joints;
     int feed_mode;
 };
 

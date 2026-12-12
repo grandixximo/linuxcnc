@@ -325,6 +325,7 @@ int joint_is_lockable(int joint_num);
 /* PLANNER_SWITCH_DEFER (reversible): defined in command.c, called each servo cycle
  * from emcmotController() to apply a latched planner-type switch once motion is idle. */
 extern void emcmotApplyPendingPlannerType(void);
+extern int emcmotCheckPlannedEnd(const EmcPose *at, const double *joint_pos);
 
 /* defined in command.c: start a queued joint interpolated move from the
    joints held, before it runs */

@@ -203,6 +203,13 @@ static int queue_end_joints(double *joints_out)
 /* how far the forward of a joint move's joints may be from the pose they
    were solved for and still place it, as canon checks them */
 #define JOINT_POSE_SNAP 1e-6
+/* how far a joint may end from where the interpreter planned it: two
+   solutions of one pose, apart by rounding unless on another turn */
+#define PLANNED_JOINT_TOL 1e-3
+
+/* the end of the last move queued, where its joints were named */
+static EmcPose planned_end_pose;
+static int planned_end_pending = 0;
 
 static int poses_within(const EmcPose *a, const EmcPose *b, double tol)
 {
@@ -210,6 +217,22 @@ static int poses_within(const EmcPose *a, const EmcPose *b, double tol)
 	&& fabs(a->tran.z - b->tran.z) <= tol && fabs(a->a - b->a) <= tol
 	&& fabs(a->b - b->b) <= tol && fabs(a->c - b->c) <= tol
 	&& fabs(a->u - b->u) <= tol && fabs(a->v - b->v) <= tol && fabs(a->w - b->w) <= tol;
+}
+
+/* whether joints named for the end of a move place it: their forward,
+   seeded with the end so a module names the angles nearest it, is the
+   end, to the tolerance motion snaps a joint move's end to */
+static int named_joints_place(const double *named, const EmcPose *end)
+{
+    double q[EMCMOT_MAX_JOINTS];
+    EmcPose seen = *end;
+    KINEMATICS_FORWARD_FLAGS ff = 0;
+    KINEMATICS_INVERSE_FLAGS inv = 0;
+    int j;
+
+    for (j = 0; j < EMCMOT_MAX_JOINTS; j++) { q[j] = named[j]; }
+    if (kinematicsForward(q, &seen, &ff, &inv) != 0) { return 0; }
+    return poses_within(&seen, end, 1e-4);
 }
 
 /* The rates of a joint interpolated move: the endpoint must be inside the
@@ -471,23 +494,35 @@ STATIC int box_ok(const double *joint_pos, const EmcPose *pos, int id, const cha
    limits and the [AXIS_L] box, or 0 if not.  It also reports an error for
    each limit violation.  It's possible to get more than one violation per
    move. */
-STATIC int inRange(EmcPose pos, int id, char *move_type)
+STATIC int inRange(EmcPose pos, int id, char *move_type, const double *named)
 {
     double joint_pos[EMCMOT_MAX_JOINTS];
     int joint_num;
     emcmot_joint_t *joint;
     int in_range = 1;
 
-    /* start the inverse from where the queue leaves the joints */
-    queue_end_joints(joint_pos);
-
-    /* now fill in with real values, for joints that are used */
-    if (inverse_settled(&pos, joint_pos, &iflags, &fflags) != 0)
-    {
-	reportError(_("%s move on line %d fails kinematicsInverse"),
-		    move_type, id);
-	planned_joints_ok = 0;
-	return 0;
+    planned_end_pending = 0;
+    /* the joints the interpreter walked the move to: the end is on them,
+       not on the solution nearest where the queue leaves the joints, which
+       a joint turning half a turn along the move is not.  Joints that do
+       not place the end were solved with another tool than motion's, as
+       on a run from a line after a tool change stepped over: the end is
+       solved here then */
+    if (named && !named_joints_place(named, &pos)) { named = NULL; }
+    if (named) {
+	for (joint_num = 0; joint_num < EMCMOT_MAX_JOINTS; joint_num++) {
+	    joint_pos[joint_num] = named[joint_num];
+	}
+    } else {
+	/* start the inverse from where the queue leaves the joints */
+	queue_end_joints(joint_pos);
+	if (inverse_settled(&pos, joint_pos, &iflags, &fflags) != 0)
+	{
+	    reportError(_("%s move on line %d fails kinematicsInverse"),
+			move_type, id);
+	    planned_joints_ok = 0;
+	    return 0;
+	}
     }
 
     /* the box, read where the joints put the machine frame */
@@ -529,8 +564,34 @@ STATIC int inRange(EmcPose pos, int id, char *move_type)
 	    planned_joints[joint_num] = joint_pos[joint_num];
 	}
 	planned_joints_ok = 1;
+	planned_end_pose = pos;
+	planned_end_pending = named != NULL;
     }
     return in_range;
+}
+
+/* Where the machine comes to rest on the end of a move the interpreter
+   named the joints of, the joints the servo cycle solved there must be
+   those: the two walked the same path, and joints that differ have taken
+   another turn than the one whose travel was checked.  0 if they agree
+   or there is nothing to check, else -1, reported. */
+int emcmotCheckPlannedEnd(const EmcPose *at, const double *joint_pos)
+{
+    int j;
+
+    if (!planned_end_pending || !poses_within(at, &planned_end_pose, JOINT_POSE_SNAP)) {
+	return 0;
+    }
+    planned_end_pending = 0;
+    for (j = 0; j < NO_OF_KINS_JOINTS; j++) {
+	if (fabs(joint_pos[j] - planned_joints[j]) > PLANNED_JOINT_TOL) {
+	    reportError(_("joint %d ended a move at %f, the interpreter planned it to end at %f"),
+			j, joint_pos[j], planned_joints[j]);
+	    planned_joints_ok = 0;
+	    return -1;
+	}
+    }
+    return 0;
 }
 
 /* legacy note:
@@ -1214,7 +1275,8 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
 		SET_MOTION_ERROR_FLAG(1);
 		break;
-	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Linear")) {
+	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Linear",
+			       emcmotCommand->have_joint_target ? emcmotCommand->joint_target : NULL)) {
 		reportError(_("invalid params in linear command"));
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
 		tpAbort(&emcmotInternal->coord_tp);
@@ -1292,6 +1354,8 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 	    int bad = 0, axis_num;
 
 	    rtapi_print_msg(RTAPI_MSG_DBG, "SET_JOINT_LINE");
+	    /* it ends on its own joints, which the check at rest does not read */
+	    planned_end_pending = 0;
 	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
 		reportError(_("need to be enabled, in coord mode for joint interpolated move"));
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
@@ -1368,7 +1432,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		    break;
 		}
 	    } else {
-		if (!inRange(end, emcmotCommand->id, "Joint interpolated")) {
+		if (!inRange(end, emcmotCommand->id, "Joint interpolated", NULL)) {
 		    reportError(_("invalid params in joint interpolated move"));
 		    emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
 		    tpAbort(&emcmotInternal->coord_tp);
@@ -1459,7 +1523,8 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
 		SET_MOTION_ERROR_FLAG(1);
 		break;
-	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Circular")) {
+	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Circular",
+			       emcmotCommand->have_joint_target ? emcmotCommand->joint_target : NULL)) {
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
 		tpAbort(&emcmotInternal->coord_tp);
 		SET_MOTION_ERROR_FLAG(1);
@@ -1906,7 +1971,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
 		SET_MOTION_ERROR_FLAG(1);
 		break;
-	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Probe")) {
+	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Probe", NULL)) {
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
 		tpAbort(&emcmotInternal->coord_tp);
 		SET_MOTION_ERROR_FLAG(1);
@@ -1987,7 +2052,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
 		SET_MOTION_ERROR_FLAG(1);
 		break;
-	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Rigid tap")) {
+	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Rigid tap", NULL)) {
 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
 		tpAbort(&emcmotInternal->coord_tp);
 		SET_MOTION_ERROR_FLAG(1);

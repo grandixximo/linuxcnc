@@ -1318,6 +1318,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                                    emcTrajLinearMoveMsg->vlimit_scale,
                                    emcTrajLinearMoveMsg->warp,
                                    emcTrajLinearMoveMsg->steer,
+                                   emcTrajLinearMoveMsg->have_joints ? emcTrajLinearMoveMsg->joints : NULL,
                                    emcTrajLinearMoveMsg->indexer_jnum);
 	break;
     }
@@ -1340,7 +1341,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                 emcTrajCircularMoveMsg->vel,
                 emcTrajCircularMoveMsg->ini_maxvel,
                 emcTrajCircularMoveMsg->acc, emcTrajCircularMoveMsg->ini_maxjerk,
-                emcTrajCircularMoveMsg->vlimit_scale);
+                emcTrajCircularMoveMsg->vlimit_scale,
+                emcTrajCircularMoveMsg->have_joints ? emcTrajCircularMoveMsg->joints : NULL);
 	break;
     }
 

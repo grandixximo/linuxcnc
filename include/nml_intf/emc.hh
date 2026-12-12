@@ -372,13 +372,13 @@ extern int emcTrajDelay(double delay);
 extern int emcTrajLinearMove(const EmcPose& end, int type, double vel,
                              double ini_maxvel, double acc, double ini_maxjerk,
                              double vlimit_scale, const double *warp, const double *steer,
-                             int indexer_jnum);
+                             const double *joints, int indexer_jnum);
 extern int emcTrajJointMove(const EmcPose& end, const double *joints, int have_joints, double seconds,
                             int path_type, const EmcPose& path_start, const EmcPose& path_end,
                             double path_length, double vel, double acc);
 extern int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center, const PM_CARTESIAN&
         normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
-        double vlimit_scale);
+        double vlimit_scale, const double *joints);
 extern int emcTrajSetTermCond(int cond, double tolerance);
 extern int emcTrajSetSpindleSync(int spindle, double feed_per_revolution, bool wait_for_index, double angular_offset_degrees = 0.0);
 extern int emcTrajSetOffset(const EmcPose& tool_offset, const EmcPose *point);

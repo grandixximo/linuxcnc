@@ -1821,6 +1821,12 @@ static void get_pos_cmds(long period)
 		result = kinematicsInverse(&emcmotStatus->carte_pos_cmd, positions,
 		    &iflags, &fflags);
 	    }
+	    /* at rest on the end of the queue: on the joints the interpreter
+	       checked the move's travel on */
+	    if (result == 0 && tpIsDone(&emcmotInternal->coord_tp)
+		&& emcmotCheckPlannedEnd(&emcmotStatus->carte_pos_cmd, positions) != 0) {
+		SET_MOTION_ERROR_FLAG(1);
+	    }
 	    }
 	    if(result == 0)
 	    {

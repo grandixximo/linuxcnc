@@ -303,11 +303,10 @@ if LEAN and WHOLE:
 if LEAN and TRAVEL:
     # C's travel is 200 either way.  A pass beside the pole at B-0.2 C-180
     # with C turning half a turn along the move: joint C gets to -175,
-    # swings back to 0 and ends at -87.  Motion solves each piece's end
-    # from the joints the piece before it ended on, and of the two
-    # solutions takes the nearer: the swing is cut so that no piece of it
-    # turns C far enough for the nearer one to be the one that does not
-    # swing, which goes on to -270 and has the move refused
+    # swings back to 0 and ends at -87.  Motion ends each piece on the
+    # joints canon walked it to: of the two solutions of its end, the one
+    # nearer the joints the piece before it ended on does not swing, goes
+    # on to -270 and has the move refused
     start = mdi("G0 B-5.2 C-90")
     s.poll()
     tip = list(s.position[:3])
@@ -321,8 +320,8 @@ if LEAN and TRAVEL:
     expect_axes("G0 B-5.2 C-90", -5.2, -90.0)
     tip_held("G0 B-5.2 C-90")
     # far from the pole, C half a turn each way: the lean turns joint C a
-    # hair more than half a turn, and motion, solving the end from the
-    # start, would find the other way round, past C's travel
+    # hair more than half a turn, and the end solved from the start is the
+    # other way round, past C's travel
     start = mdi("G0 B-100 C-100")
     end = swing("G0 C80", catch_up(start), quiet=True)
     expect_axes("G0 C80", -100.0, 80.0)

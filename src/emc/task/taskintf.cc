@@ -1553,9 +1553,19 @@ int emcTrajSetTermCond(int cond, double tolerance)
     return usrmotWriteEmcmotCommand(&emcmotCommand);
 }
 
+// the joints canon walked a line or an arc to, which motion ends it on,
+// or none: motion solves the end from where the queue leaves the joints
+static void emcTrajNameJoints(const double *joints)
+{
+    emcmotCommand.have_joint_target = joints != NULL;
+    for (int i = 0; i < EMCMOT_MAX_JOINTS; i++) {
+        emcmotCommand.joint_target[i] = joints ? joints[i] : 0.0;
+    }
+}
+
 int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
                       double vlimit_scale, const double *warp, const double *steer,
-                      int indexer_jnum)
+                      const double *joints, int indexer_jnum)
 {
 #ifdef ISNAN_TRAP
     if (std::isnan(end.tran.x) || std::isnan(end.tran.y) || std::isnan(end.tran.z) ||
@@ -1580,6 +1590,7 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
     emcmotCommand.vlimit_scale = vlimit_scale;
     for (int n = 0; n < 3; n++) { emcmotCommand.warp[n] = warp[n]; }
     for (int n = 0; n < 3 * EMCMOT_STEER_JOINTS; n++) { emcmotCommand.steer[n] = steer[n]; }
+    emcTrajNameJoints(joints);
     emcmotCommand.turn = indexer_jnum;
 
     return usrmotWriteEmcmotCommand(&emcmotCommand);
@@ -1587,7 +1598,7 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
 
 int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center,
 			const PM_CARTESIAN& normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
-                        double vlimit_scale)
+                        double vlimit_scale, const double *joints)
 {
 #ifdef ISNAN_TRAP
     if (std::isnan(end.tran.x) || std::isnan(end.tran.y) || std::isnan(end.tran.z) ||
@@ -1622,6 +1633,7 @@ int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center,
     emcmotCommand.acc = acc;
     emcmotCommand.ini_maxjerk = ini_maxjerk;
     emcmotCommand.vlimit_scale = vlimit_scale;
+    emcTrajNameJoints(joints);
 
     return usrmotWriteEmcmotCommand(&emcmotCommand);
 }

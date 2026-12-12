@@ -957,6 +957,8 @@ void EMC_TRAJ_LINEAR_MOVE::update(CMS * cms)
     cms->update(vlimit_scale);
     cms->update(warp, 3);
     cms->update(steer, 3 * EMCMOT_STEER_JOINTS);
+    cms->update(joints, EMCMOT_MAX_JOINTS);
+    cms->update(have_joints);
     cms->update(feed_mode);
     cms->update(indexer_jnum);
 }
@@ -982,6 +984,8 @@ void EMC_TRAJ_CIRCULAR_MOVE::update(CMS * cms)
     cms->update(ini_maxjerk);
     cms->update(acc);
     cms->update(vlimit_scale);
+    cms->update(joints, EMCMOT_MAX_JOINTS);
+    cms->update(have_joints);
     cms->update(feed_mode);
 }
 

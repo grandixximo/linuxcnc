@@ -76,13 +76,13 @@ falls back to the trapezoid, which is not an error here, and does not run
 backwards, so its pass.ngc is paused in the swing and resumed.  travel.ini
 has joint C's travel at 200 either way: B-5.2 C-90 to B4.8 C-269.7 passes
 beside the pole at B-0.2 C-180 with joint C at -175, swinging back to 0
-and ending at -87.  Motion checks the end of each piece from the joints
-the piece before it ended on and takes the nearer of the two solutions;
-the swing is cut so that the nearer one is the one the piece gets to, not
-the one that does not swing and goes on to -270, past the travel.
-At B-100, C-100 to C80 turns joint C a hair more than half a turn, the
-lean adding 0.07 degrees: a move canon does not otherwise cut is cut in
-two where motion would end it on the other turn, past the travel.  At
+and ending at -87.  Canon hands motion the joints each piece ends on
+along its path; solved from the joints the piece before it ended on, the
+nearer of the two solutions is the one that does not swing and goes on
+to -270, past the travel.  At B-100, C-100 to C80 turns joint C a hair
+more than half a turn, the lean adding 0.07 degrees: the nearer solution
+is the other turn, past the travel, and motion ends the move on the
+joints canon walked it to.  At
 B-119.8000005, C-5 to C5 at a feed takes joint B to -120.0000005 halfway,
 past its travel by more than motion lets a command go: canon refuses it
 before it starts, rather than motion stopping it on its soft limit.
