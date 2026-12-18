@@ -635,6 +635,7 @@ static void gatherReverse(TP_STRUCT const *tp, double scale, int stepping, tpn_s
     for (i = 0; i < ncon; i++) {
         con[i].own = 0;
     }
+    conBudget();
     if (st->J >= TPN_BIG) {
         /* at the start of the move, which is the end of the reverse run:
          * the limits of the piece the move starts with */
