@@ -448,6 +448,11 @@ static void gather(TP_STRUCT const *tp, double scale, int stepping, tpn_step *st
                 }
                 rp = &rl;
             }
+            /* ahead, the override or the motion asks for more than the
+             * envelope lets in */
+            int over = Pa > tpn.cur_s && soft >= 0.0
+                && (soft > lim->V || tpnMax(soft, tpn.cur_v) > E);
+            ask_hi = ask_hi || over;
             if (tpnRampToEnd(rph)) {
                 tpnEndRamp(rph, 1, Send, &rlh);
                 if (ask_hi) {
@@ -460,12 +465,16 @@ static void gather(TP_STRUCT const *tp, double scale, int stepping, tpn_step *st
              * caps allow and they let the motion run faster; in the piece
              * the motion is in only once it is about to reach the caps,
              * since they leave less acceleration along the path, and for
-             * as long as it runs faster than the caps allow */
+             * as long as it runs faster than the caps allow. Ahead they
+             * go by the envelope, not by the cap of the piece alone: a
+             * piece whose own cap is high enough lies under the ramps of
+             * the opened ones around it, and its envelope under the caps
+             * as they are is one the motion on those ramps cannot meet. */
             if (soft >= 0.0 && (Pa <= tpn.cur_s ? tpn.cur_v > lim->V
                         || (soft > lim->V && E_hi > E && tpn.cur_v
                             + 0.5 * tpn.cur_a * fabs(tpn.cur_a) / lim->J
                             >= TPN_CAP_NEAR * lim->V)
-                    : soft > lim->V && E_hi > E)) {
+                    : over && E_hi > E)) {
                 lim = hi;
                 E = E_hi;
                 rp = rph;
