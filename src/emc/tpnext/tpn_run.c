@@ -242,6 +242,18 @@ static int conArriveOk(double v1, double a1, double d, double V, double A, doubl
     return tpnBrakeDist(v1, a1, V - 0.5 * ae * ae / J, A, J) <= dd + extra + 1e-12;
 }
 
+/* nothing to brake for starts where the ramp r ends: only a speed cap */
+static int rampLast(tpn_ramp const *r)
+{
+    int k;
+    for (k = 0; k < ncon; k++) {
+        if (con[k].S >= r->S - 1e-9) {
+            return con[k].S <= r->S + 1e-9 && con[k].Vh > 0.0 && con[k].r.J <= 0.0;
+        }
+    }
+    return 0;
+}
+
 /* The ramp an envelope comes from, from (v1, a1) at distance D from its
  * end: down to E there with no acceleration left under A and J, or below
  * E already with a deceleration J ramps out short of rest. */
@@ -274,7 +286,11 @@ static int rampOk(tpn_ramp const *r, double v1, double a1, double D, double A, d
         return 0;
     }
     if (vz <= E) {
-        return v1 * t + 0.5 * a1 * t * t + J * t * t * t / 6.0 <= EARLY(tpnMax(vz, 0.0)) + 1e-12;
+        /* a brake that has to end between two cycles may miss the curve
+         * by a hair: it gets the last cycle to be let go in, unless the
+         * next brake starts at the end of this one */
+        double room = E > 0.0 && rampLast(r) ? D : EARLY(tpnMax(vz, 0.0));
+        return v1 * t + 0.5 * a1 * t * t + J * t * t * t / 6.0 <= room + 1e-12;
     }
     return tpnBrakeDist(v1, a1, E, A, J) <= EARLY(E) + 1e-12;
 #undef EARLY
