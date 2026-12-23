@@ -146,7 +146,7 @@ static void queueReset(TP_STRUCT * const tp)
     tpn.q_start = 0;
     tpn.q_len = 0;
     tpn.h_len = 0;
-    tpn.cur_s = tpn.cur_v = tpn.cur_a = tpn.cur_j = 0.0;
+    tpn.cur_s = tpn.cur_s_lo = tpn.cur_v = tpn.cur_a = tpn.cur_j = 0.0;
     tpn.jseed_valid = 0;
     tpn.jtail.valid = 0;
     tpn.jmoves = 0;
@@ -475,6 +475,7 @@ int tpSetRunDir(TP_STRUCT * const tp, tc_direction_t dir)
         double b = dir == TC_DIR_REVERSE ? ownedStart(seg(0)) : ownedEnd(seg(0));
         if (fabs(tpn.cur_s - b) < 1e-9) {
             tpn.cur_s = b;
+            tpn.cur_s_lo = 0.0;
         }
         reown(tp, dir == TC_DIR_REVERSE);
         tp->execId = seg(0)->id;
@@ -746,11 +747,11 @@ static void poseAt(double S, tpn_vec *p, tpn_vec *d1)
             break;
         }
     }
+    double u = S - sg->S0 + tpn.cur_s_lo;
     if (sg->h_in > 0.0 && S < sg->S0 + sg->h_in) {
-        tpnBlendEval(&sg->bin, S - ownedStart(sg), p, d1);
+        tpnBlendEval(&sg->bin, tpnMax(u + sg->h_in, 0.0), p, d1);
         return;
     }
-    double u = S - sg->S0;
     if (u < 0.0) {
         u = 0.0;
     }
@@ -793,9 +794,16 @@ static void updateStatus(TP_STRUCT * const tp, tpn_vec const *d1)
     emcPoseSub(&end, &tp->currentPos, &tpn.emcmotStatus->dtg);
 }
 
+/* what the start of the move after sg lost to rounding */
+static double startLost(tpn_seg const *sg)
+{
+    return segEnd(sg) - sg->S0 - sg->geom.L;
+}
+
 static void popFront(TP_STRUCT * const tp)
 {
     tpn_seg *sg = seg(0);
+    tpn.cur_s_lo = tpn.cur_s == segEnd(sg) ? 0.0 : tpn.cur_s_lo + startLost(sg);
     tpnEnvLeave(sg);
     if (sg->joint) {
         /* the joints it ended on seed motion's inverse of the point it
@@ -821,6 +829,7 @@ static void pushFront(TP_STRUCT * const tp)
     tpn.q_len++;
     tpn.h_len--;
     tpnEnvBack(seg(0));
+    tpn.cur_s_lo -= startLost(seg(0));
     tp->queue._len = tpn.q_len;
     tp->depth = tpn.q_len;
     tpn.emcmotStatus->tcqlen = tpn.q_len;
@@ -891,6 +900,7 @@ static void tapToPath(tpn_seg *sg, double u, double v, double a)
     tpnSyncReset();
     tpnRunReset();
     tpn.cur_s = sg->S0;
+    tpn.cur_s_lo = 0.0;
     tpn.cur_v = tpnMax(v, 0.0);
     tpn.cur_a = a;
     tpn.cur_j = 0.0;

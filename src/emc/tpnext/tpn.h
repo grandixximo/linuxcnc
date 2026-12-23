@@ -297,6 +297,9 @@ typedef struct {
     unsigned lin_mask, ang_mask;
     /* controller state along the path parameter */
     double cur_s, cur_v, cur_a, cur_j;
+    /* what cur_s lost to rounding: on a short move with a long swing the
+     * last bit of a long path is a step of the rotary axes */
+    double cur_s_lo;
     /* the servo cycle */
     double dt;
     /* lower bounds of the smallest acceleration and jerk limits of the

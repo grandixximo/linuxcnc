@@ -2100,6 +2100,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
         joinMoves(tp, &ax, seg(tpn.q_len - 1), sg);
     } else {
         sg->S0 = tpn.cur_s;
+        tpn.cur_s_lo = 0.0;
         sg->stop_in = 1;
         tpn.A_lo = tpn.J_lo = TPN_BIG;
         tpn.slow_A = tpn.slow_J = TPN_BIG;

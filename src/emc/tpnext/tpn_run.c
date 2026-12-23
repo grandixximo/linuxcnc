@@ -2239,6 +2239,12 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
     }
     tpn_next n;
     stepState(j, dt, &n);
+    /* the step again, with what the last ones lost to rounding */
+    double lo = (rev ? -tpn.cur_s_lo : tpn.cur_s_lo)
+        + tpn.cur_v * dt + 0.5 * tpn.cur_a * dt * dt + j * dt * dt * dt / 6.0;
+    n.s1 = cx + lo;
+    lo -= n.s1 - cx;
+    double s1 = n.s1;
     if (stepNoReverse(j, dt, &n)) {
         /* a deadbeat sequence no longer fits the state the cut leaves */
         db_n = db_i = 0;
@@ -2285,7 +2291,12 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
     }
 #endif
     tpn.cur_j = (n.a1 - tpn.cur_a) / dt;
+    if (n.s1 != s1) {
+        /* set on a stop, or cut short */
+        lo = 0.0;
+    }
     tpn.cur_s = rev ? -n.s1 : n.s1;
+    tpn.cur_s_lo = rev ? -lo : lo;
     tpn.cur_v = n.v1;
     tpn.cur_a = n.a1;
 }
