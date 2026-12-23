@@ -1761,6 +1761,19 @@ static double chooseJerk(TP_STRUCT const *tp, tpn_step const *st)
             }
         }
         j = lo;
+        /* With little acceleration allowed ahead the jerks that hold may
+         * lie in two ranges, one around a step that ends with none. A
+         * brake from the lower one that a cycle cannot release before
+         * the speed is gone leaves no jerk to go on with: coast. */
+        double jc = -tpn.cur_a / dt;
+        stepState(j, dt, &n);
+        if (jc > j && jc < jhi
+                && n.v1 + 0.5 * tpnMin(n.a1, 0.0) * tpnMax(-n.a1 / J, dt) < -1e-12) {
+            stepState(jc, dt, &n);
+            if (stateOk(&n, st, curmask)) {
+                j = jc;
+            }
+        }
     }
     if (Vtrack < TPN_BIG) {
         /* a requested stop or a lower override ramps its deceleration
