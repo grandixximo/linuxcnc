@@ -1594,7 +1594,9 @@ static int jointSample(tpn_seg const *sg, double vmax, int path, tpn_jb *jb, tpn
             }
             if (k == 0 || k == K) {
                 /* the joints are known here: do they leave or arrive at
-                 * the rate the Jacobian gives */
+                 * the rate the Jacobian gives, but for what one cycle at
+                 * the jerk limit makes up for over the move: on a sliver
+                 * of a move the inverse gives little but its rounding */
                 double qp[TPN_NJ], qdp[TPN_NJ];
                 for (j = 0; j < TPN_NJ; j++) {
                     qp[j] = q[j];
@@ -1604,7 +1606,9 @@ static int jointSample(tpn_seg const *sg, double vmax, int path, tpn_jb *jb, tpn
                 }
                 for (j = 0; j < n; j++) {
                     double m = tpnMax(fabs(qd[j]), fabs(qdp[j]));
-                    if (m * vmax > 0.1 * tpn.jl.vel[j] && fabs(qd[j] - qdp[j]) > 0.05 * m) {
+                    double slack = tpn.jl.jerk[j] * tpn.dt * tpn.dt * tpn.dt / g->L;
+                    if (m * vmax > 0.1 * tpn.jl.vel[j]
+                            && fabs(qd[j] - qdp[j]) > tpnMax(0.05 * m, slack)) {
                         return 1;
                     }
                 }
@@ -2638,7 +2642,9 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
          * progress, not of the path: what its joints allow is no measure
          * of a crawl, only a rate that is not known is */
         int warped = tpnWarped(&sg->geom);
-        double vfloor = warped ? 1e-9 : tpnMin(singularFraction() * sg->vreq, axl.V);
+        /* nor is it a crawl where the move is too short for more */
+        double vfloor = warped ? 1e-9 : tpnMin(singularFraction() * sg->vreq,
+                tpnMin(axl.V, sqrt(axl.A * sg->geom.L)));
         tpnLimitsJ(&ax, &G, &G1, &G2, &tpn.jl, &jb, vmax, sg->vreq, &sg->lim_int);
         tpnLimitsJ(&ax, &G, &G1, &G2, &tpn.jl, &jb, vmax, vmax, &sg->lim_int_hi);
         singularFloor(&sg->lim_int, &axl, vfloor);
