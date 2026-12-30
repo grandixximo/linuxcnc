@@ -1119,18 +1119,21 @@ static void jointReach(tpn_geom const *g, tpn_jend const *head, tpn_jend const *
     for (i = 1; i <= N && *hin >= TPN_BIG; i++) {
         for (j = 0; j < n; j++) {
             double m = jp.qd[0][j] + r0[j] * jp.u[i];
-            if (sc[j] > 0.0 && fabs(m - jp.qd[i][j]) > TPN_JMODEL_TOL * sc[j]) {
-                *hin = jp.u[i - 1];
-                break;
+            double off = fabs(m - jp.qd[i][j]);
+            if (sc[j] > 0.0 && off > TPN_JMODEL_TOL * sc[j]) {
+                /* the model strays with the square of the distance */
+                *hin = tpnMin(*hin, tpnMax(jp.u[i - 1],
+                        jp.u[i] * sqrt(TPN_JMODEL_TOL * sc[j] / off)));
             }
         }
     }
     for (i = N - 1; i >= 0 && *hout >= TPN_BIG; i--) {
         for (j = 0; j < n; j++) {
             double m = jp.qd[N][j] + r1[j] * (jp.u[i] - g->L);
-            if (sc[j] > 0.0 && fabs(m - jp.qd[i][j]) > TPN_JMODEL_TOL * sc[j]) {
-                *hout = g->L - jp.u[i + 1];
-                break;
+            double off = fabs(m - jp.qd[i][j]);
+            if (sc[j] > 0.0 && off > TPN_JMODEL_TOL * sc[j]) {
+                *hout = tpnMin(*hout, tpnMax(g->L - jp.u[i + 1],
+                        (g->L - jp.u[i]) * sqrt(TPN_JMODEL_TOL * sc[j] / off)));
             }
         }
     }
