@@ -226,6 +226,23 @@ static double envPiece(tpn_env *ev, tpn_lim const *lim, double Pa)
     return E;
 }
 
+/* The same for a reverse run, in x = -s, over the pieces the controller
+ * gathered, last first: a stop, or the entry of a piece and in r the ramp
+ * its envelope comes from. */
+static tpn_env rev_env;
+
+void tpnRevEnvStart(double x, double E)
+{
+    envStart(&rev_env, x, E, 0);
+}
+
+double tpnRevEnvPiece(tpn_lim const *lim, double x, tpn_ramp *r)
+{
+    double E = envPiece(&rev_env, lim, x);
+    *r = rev_env.def;
+    return E;
+}
+
 /* the envelope at Pa came out as E from dep instead: start from that */
 static void envRaise(tpn_env *ev, double Pa, double E, int dep)
 {

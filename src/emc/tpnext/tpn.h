@@ -522,6 +522,9 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
 void tpnEnvLeave(tpn_seg *sg);
 /* sg comes back into the queue, in a reverse run */
 void tpnEnvBack(tpn_seg *sg);
+/* the backward envelope of a reverse run, in x = -s */
+void tpnRevEnvStart(double x, double E);
+double tpnRevEnvPiece(tpn_lim const *lim, double x, tpn_ramp *r);
 /* the queue was emptied */
 void tpnEnvReset(void);
 

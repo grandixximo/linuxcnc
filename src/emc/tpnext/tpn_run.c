@@ -663,17 +663,21 @@ static void gatherReverse(TP_STRUCT const *tp, double scale, int stepping, tpn_s
         }
     }
     /* the backward envelope of what was gathered, as the planner's
-     * backwardPass() builds it forward */
-    for (i = ncon - 2; i >= 0; i--) {
-        if (con[i].Aentry < TPN_BIG) {
-            con[i].Vh = tpnMin(con[i].Vh, con[i + 1].Vh + tpnRampReach(con[i + 1].Vh,
-                        con[i].Aentry * TPN_BRAKE_SCALE, con[i].Jentry * TPN_BRAKE_SCALE,
-                        con[i + 1].S - con[i].S));
+     * backwardPass() builds it forward: one ramp over many short pieces,
+     * where a ramp for each would leave next to no speed to stop from */
+    for (i = ncon - 1; i >= 0; i--) {
+        tpn_con *c = &con[i];
+        if (i == ncon - 1 || c->Vh <= 0.0) {
+            tpnRevEnvStart(c->S, c->Vh);
+        } else {
+            tpn_lim lim = { c->Vh, c->Aentry, c->Jentry };
+            double E = tpnRevEnvPiece(&lim, c->S, &c->r);
+            if (c->r.J > 0.0 && c->r.E <= 0.0) {
+                /* room for a landing, as in gather() */
+                E = tpnMax(E - tpnMin(c->Jrun, st->J) * TPN_BRAKE_SCALE * dt * dt, 0.5 * E);
+            }
+            c->Vh = E;
         }
-    }
-    /* no envelope of the planner's here: every constraint is checked */
-    for (i = 0; i < ncon; i++) {
-        con[i].own = 0;
     }
     conBudget();
     if (st->J >= TPN_BIG) {
