@@ -502,8 +502,15 @@ static void gather(TP_STRUCT const *tp, double scale, int stepping, tpn_step *st
                 st->exact = st->exact && piece >= TPN_NSUB && sg->exact;
                 st->hump_t = tpnMax(st->hump_t, sg->hump_t);
                 st->V = tpnMin(st->V, lim->V);
-                st->A = tpnMin(st->A, lim->A);
-                st->J = tpnMin(st->J, lim->J);
+                double Av = lim->A, Jv = lim->J;
+                if (piece >= TPN_NSUB && sg->A0 > 0.0) {
+                    /* at the speed a speed-up is ramped out at */
+                    double ap = tpnMax(tpn.cur_a, 0.0);
+                    tpnSlowLim(sg, lim, tpn.cur_v + 0.5 * ap * ap / lim->J
+                            + (2.0 * ap + lim->J * dt) * dt, &Av, &Jv);
+                }
+                st->A = tpnMin(st->A, Av);
+                st->J = tpnMin(st->J, Jv);
                 if (soft >= 0.0) {
                     st->Vs = st->Vs < 0.0 ? soft : tpnMin(st->Vs, soft);
                 }

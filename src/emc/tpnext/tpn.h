@@ -168,6 +168,10 @@ typedef struct {
     int exact;
     int rev_ok;             /* may be run backwards: no tap, sync or indexer */
     double hump_t;          /* speed humps shorter than this are flattened, s */
+    /* what the limits of an arc allow along the path at no speed, where
+     * its curvature takes nothing, see tpnSlowLim(); A0 = 0: not known,
+     * J0 = 0: a trapezoidal profile, whose jerk is no limit to keep */
+    double A0, C0, J0;
     /* A point-to-point move (G53.4 to G53.7) has its joint count here, 0
      * for any other move. Its joints run on the straight line from jq0
      * to jq1 and s is the joint space distance along it; geom is the
@@ -231,6 +235,10 @@ void tpnJointLimitsAt(tpn_jlim const *jl, tpn_jb const *jb, double r, double V, 
         tpn_lim *lim);
 /* tpnLimits() with the joints as well */
 void tpnLimitsJ(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1, tpn_vec const *G2,
+        tpn_jlim const *jl, tpn_jb const *jb, double vcap, double vwant, tpn_lim *lim);
+/* either of them (jb NULL without joints) for a part of an arc run at a
+ * steady speed, which leaves little for speed changes */
+void tpnLimitsSteady(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1, tpn_vec const *G2,
         tpn_jlim const *jl, tpn_jb const *jb, double vcap, double vwant, tpn_lim *lim);
 
 /* one dimensional jerk limited profile helpers */
@@ -470,6 +478,38 @@ static inline tpn_lim const *tpnEndLim(tpn_seg const *sg, int end, int hi)
     }
     int k = end ? sg->nint - 1 : 0;
     return hi ? &sg->lim_ip_hi[k] : &sg->lim_ip[k];
+}
+
+/*
+ * The limits A and J of an interior part at a speed v below its cap,
+ * where the curvature leaves more than at the cap. With g, g1 and g2 the
+ * bounds of the derivatives of an axis, tpnLimitsAt() allows
+ *   (acc - v^2 g1) / g  and  (jerk - v^3 g2) / (9 v g1)
+ * for A: the first is no less than the chord in v^2 from A0 to its value
+ * at the cap, the second times v no less than the chord in v^3 from C0.
+ * Two thirds of (jerk - v^3 g2) / g are left for J, no less than the
+ * chord in v^3 from J0.
+ */
+static inline void tpnSlowLim(tpn_seg const *sg, tpn_lim const *lim, double v, double *A, double *J)
+{
+    double r, r3, Ar, Jr, Cr;
+    *A = lim->A;
+    *J = lim->J;
+    if (sg->A0 <= 0.0 || v >= lim->V) {
+        return;
+    }
+    r = v / lim->V;
+    r3 = r * r * r;
+    Jr = sg->J0 - (sg->J0 - 2.0 / 3.0 * lim->J) * r3;
+    Ar = sg->A0 - (sg->A0 - lim->A) * r * r;
+    Cr = sg->C0 - (sg->C0 - lim->A * lim->V) * r3;
+    if (Ar * v > Cr) {
+        Ar = Cr / v;
+    }
+    if (Ar > lim->A && (Jr > lim->J || sg->J0 <= 0.0)) {
+        *A = Ar;
+        *J = tpnMax(Jr, lim->J);
+    }
 }
 
 /* queue build, tpn_plan.c */

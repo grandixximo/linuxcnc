@@ -539,6 +539,9 @@ static double cbrt_pos(double x)
 /* the joints bend harder than the axes along most moves and their jerk
  * binds first: a cap under the feed may take more of it */
 #define TPN_JCURVE_JMAX 0.8
+/* and what the speed cap may take along the middle of a long arc */
+#define TPN_STEADY_AMAX 0.9
+#define TPN_STEADY_JMAX 0.8
 
 void tpnLimitCaps(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
         tpn_vec const *G2, tpn_caps *caps)
@@ -706,6 +709,28 @@ void tpnLimitsJ(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1, tpn_ve
     double V = tpnMin(tpnMin(vcap, caps.Vg), tpnCurveCap(&caps, 1.0, vwant));
     tpnLimitsAt(ax, G, G1, G2, 1.0, V, caps.curved, lim);
     tpnJointLimitsAt(jl, jb, 1.0, V, caps.curved, lim);
+}
+
+void tpnLimitsSteady(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1, tpn_vec const *G2,
+        tpn_jlim const *jl, tpn_jb const *jb, double vcap, double vwant, tpn_lim *lim)
+{
+    tpn_caps axcaps, caps;
+    tpnLimitCaps(ax, G, G1, G2, &axcaps);
+    axcaps.V2max *= sqrt(TPN_STEADY_AMAX / TPN_CURVE_AMAX);
+    axcaps.V3max *= cbrt_pos(TPN_STEADY_JMAX / TPN_CURVE_JMAX);
+    caps = axcaps;
+    if (jb) {
+        tpn_caps none = axcaps;
+        none.V2max = none.V3max = TPN_BIG;
+        tpnLimitCapsJ(&none, 1.0, jl, jb, &caps);
+        caps.V2max = tpnMin(axcaps.V2max, caps.V2max * sqrt(TPN_STEADY_AMAX / TPN_CURVE_AMAX));
+        caps.V3max = tpnMin(axcaps.V3max, caps.V3max * cbrt_pos(TPN_STEADY_JMAX / TPN_JCURVE_JMAX));
+    }
+    double V = tpnMin(tpnMin(vcap, caps.Vg), tpnCurveCap(&caps, 1.0, vwant));
+    tpnLimitsAt(ax, G, G1, G2, 1.0, V, caps.curved, lim);
+    if (jb) {
+        tpnJointLimitsAt(jl, jb, 1.0, V, caps.curved, lim);
+    }
 }
 
 /* distance of the symmetric velocity change from (v1, 0) down to (vt, 0) */

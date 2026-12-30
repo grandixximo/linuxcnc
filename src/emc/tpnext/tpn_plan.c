@@ -1933,6 +1933,74 @@ static int singularFloor(tpn_lim *lim, tpn_lim const *axl, double vfloor)
     return 1;
 }
 
+/* the limits of an arc at no speed, for tpnSlowLim() */
+static void arcAtRest(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
+        tpn_jb const *jb, tpn_seg *sg)
+{
+    double A = TPN_BIG, C = TPN_BIG, J = TPN_BIG;
+    int i;
+    if (sg->geom.type != TPN_ARC || sg->sync == TC_SYNC_POSITION) {
+        return;
+    }
+    for (i = 0; i < TPN_NAX; i++) {
+        if (G->v[i] > TPN_TINY) {
+            A = tpnMin(A, ax->acc[i] / G->v[i]);
+            J = tpnMin(J, ax->jerk[i] / G->v[i]);
+        }
+        if (G1->v[i] > TPN_TINY) {
+            C = tpnMin(C, ax->jerk[i] / (9.0 * G1->v[i]));
+        }
+    }
+    for (i = 0; jb && i < tpn.jl.n; i++) {
+        if (jb->G[i] > TPN_TINY) {
+            A = tpnMin(A, tpn.jl.acc[i] / jb->G[i]);
+            J = tpnMin(J, tpn.jl.jerk[i] / jb->G[i]);
+        }
+        double g1 = jb->G1s[i] + jb->G1u[i];
+        if (g1 > TPN_TINY) {
+            C = tpnMin(C, tpn.jl.jerk[i] / (9.0 * g1));
+        }
+    }
+    sg->A0 = A;
+    sg->C0 = C;
+    sg->J0 = tpn.emcmotStatus->planner_type == 1 ? 2.0 / 3.0 * J : 0.0;
+}
+
+/* The middle of a long arc runs at a steady speed and needs little of
+ * the limits for speed changes: it gets a part of its own with a higher
+ * speed cap, far enough from both ends to come up to it and back. */
+static void steadyMiddle(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
+        tpn_vec const *G2, tpn_jb const *jb, double vmax, tpn_seg *sg)
+{
+    tpn_lim lo = sg->lim_int, hi = sg->lim_int_hi, m, mh;
+    double D, L = sg->geom.L;
+    if (sg->nint != 1 || sg->geom.type != TPN_ARC) {
+        return;
+    }
+    tpnLimitsSteady(ax, G, G1, G2, &tpn.jl, jb, vmax, sg->vreq, &m);
+    tpnLimitsSteady(ax, G, G1, G2, &tpn.jl, jb, vmax, vmax, &mh);
+    if (mh.V < 1.02 * hi.V || mh.A <= 0.0 || mh.J <= 0.0) {
+        return;
+    }
+    D = tpnRampDist(0.0, hi.V, hi.A * TPN_BRAKE_SCALE, hi.J * TPN_BRAKE_SCALE);
+    if (L < 2.0 * D + 4.0 * tpnRampDist(hi.V, mh.V, mh.A * TPN_BRAKE_SCALE, mh.J * TPN_BRAKE_SCALE)) {
+        return;
+    }
+    sg->nint = 3;
+    sg->u_int[0] = 0.0;
+    sg->u_int[1] = D;
+    sg->u_int[2] = L - D;
+    sg->u_int[3] = L;
+    sg->lim_ip[0] = sg->lim_ip[2] = lo;
+    sg->lim_ip_hi[0] = sg->lim_ip_hi[2] = hi;
+    sg->lim_ip[1] = m;
+    sg->lim_ip_hi[1] = mh;
+    sg->lim_int.A = tpnMin(lo.A, m.A);
+    sg->lim_int.J = tpnMin(lo.J, m.J);
+    sg->lim_int_hi.A = tpnMin(hi.A, mh.A);
+    sg->lim_int_hi.J = tpnMin(hi.J, mh.J);
+}
+
 int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
         double ini_maxvel, double vlimit_scale, unsigned char enables, char atspeed,
         int indexer_jnum, struct state_tag_t tag)
@@ -1983,6 +2051,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     sg->stop_in = 0;
     sg->active = 0;
     sg->exact = 0;
+    sg->A0 = sg->C0 = sg->J0 = 0.0;
     sg->tap = 0;
     if (tp->syncdio.anychanged) {
         sg->syncdio = tp->syncdio;
@@ -2085,6 +2154,9 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
                         "tpnext: move %d slowed to %g by joint %d, near a singular pose\n",
                         sg->id, sg->lim_ip[low].V, jw);
             }
+        } else {
+            steadyMiddle(&ax, &G, &G1, &G2, &jb, vmax, sg);
+            arcAtRest(&ax, &G, &G1, &jb, sg);
         }
     } else if (straight(&G1, &G2)) {
         /* every axis moves in proportion to the path: the limits of the
@@ -2097,6 +2169,8 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     } else {
         tpnLimits(&ax, &G, &G1, &G2, vmax, sg->vreq, &sg->lim_int);
         tpnLimits(&ax, &G, &G1, &G2, vmax, vmax, &sg->lim_int_hi);
+        steadyMiddle(&ax, &G, &G1, &G2, 0, vmax, sg);
+        arcAtRest(&ax, &G, &G1, 0, sg);
     }
 
     if (tpn.q_len > 0) {
