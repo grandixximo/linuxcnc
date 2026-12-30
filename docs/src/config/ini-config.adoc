@@ -994,6 +994,7 @@ The `ARC_BLEND_` settings tune the default trajectory planner, `tpmod`. The `tpn
   Blended one corner at a time, each corner is a small curve of its own between straight stretches, and the jerk limit holds the speed down at every one of them.
   With this set, feed moves in a row that turn by less than this many degrees at each corner are smoothed together into one curve, which the motion follows at the speed the curve as a whole allows.
   The curve keeps within the <<gcode:g64,G64 P tolerance>> of the programmed moves and does not pass through their end points; a corner where it would not fit the tolerance is blended on its own.
+  Small wiggles in the points, from rounding or a scan, are averaged out as far as the tolerance allows, so a larger P gives a calmer and faster motion.
   A sharper corner, an arc, a rapid, an exact stop or any move that is not a straight feed move in X, Y and Z ends the run.
   0 (the default) turns it off; 20 to 30 is a typical value, 90 the highest.
   It needs G64 with a P tolerance, and only the `tpnextmod` trajectory planner honors it.
