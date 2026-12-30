@@ -329,7 +329,12 @@ typedef struct {
     double Sstop;       /* nearest stop ahead */
     int exact;          /* every piece the step touches has exact limits */
     double hump_t;      /* speed humps shorter than this are flattened */
+    int opened;         /* runs on opened caps it does not need yet */
 } tpn_step;
+
+/* keep the caps of the piece the motion is in as they are, unless it runs
+ * faster than they allow already */
+static int keep_caps;
 
 static void addCon(double S, double Vh, double Vs, double Aentry, double Jentry,
         double Arun, double Jrun)
@@ -386,6 +391,7 @@ static void stepInit(tpn_step *st)
     st->Sstop = TPN_BIG;
     st->exact = 1;
     st->hump_t = 0.0;
+    st->opened = 0;
     grid_on = 0;
 }
 
@@ -487,10 +493,11 @@ static void gather(TP_STRUCT const *tp, double scale, int stepping, tpn_step *st
              * the opened ones around it, and its envelope under the caps
              * as they are is one the motion on those ramps cannot meet. */
             if (soft >= 0.0 && (Pa <= tpn.cur_s ? tpn.cur_v > lim->V
-                        || (soft > lim->V && E_hi > E && tpn.cur_v
+                        || (!keep_caps && soft > lim->V && E_hi > E && tpn.cur_v
                             + 0.5 * tpn.cur_a * fabs(tpn.cur_a) / lim->J
                             >= TPN_CAP_NEAR * lim->V)
                     : over && E_hi > E)) {
+                st->opened |= Pa <= tpn.cur_s && tpn.cur_v <= lim->V;
                 lim = hi;
                 E = E_hi;
                 rp = rph;
@@ -616,10 +623,11 @@ static void gatherReverse(TP_STRUCT const *tp, double scale, int stepping, tpn_s
             soft = pieceSoft(tp, sg, piece < TPN_NSUB, scale);
             /* the opened caps as in gather() */
             if (soft >= 0.0 && hi->V > lim->V && (Pb >= s ? tpn.cur_v > lim->V
-                        || (soft > lim->V && tpn.cur_v
+                        || (!keep_caps && soft > lim->V && tpn.cur_v
                             + 0.5 * tpn.cur_a * fabs(tpn.cur_a) / lim->J
                             >= TPN_CAP_NEAR * lim->V)
                     : soft > lim->V)) {
+                st->opened |= Pb >= s && tpn.cur_v <= lim->V;
                 lim = hi;
             }
             if (Pb >= s) {
@@ -682,6 +690,31 @@ static void gatherReverse(TP_STRUCT const *tp, double scale, int stepping, tpn_s
         st->V = lim->V;
         st->A = lim->A;
         st->J = lim->J;
+    }
+}
+
+/* The opened caps leave less acceleration: whether the motion can still
+ * meet everything ahead with it, a cycle or two to spare. */
+static int capsFit(void)
+{
+    double room = 2.0 * tpn.cur_v * g_dt;
+    int k;
+    for (k = 0; k < ncon; k++) {
+        tpn_con const *c = &con[k];
+        if (reachDist(tpn.cur_v, tpn.cur_a, c->Vh, c->Arun * TPN_BRAKE_SCALE,
+                    c->Jrun * TPN_BRAKE_SCALE) + room > c->S - cx) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void gatherStep(TP_STRUCT const *tp, double scale, int stepping, int rev, tpn_step *st)
+{
+    if (rev) {
+        gatherReverse(tp, scale, stepping, st);
+    } else {
+        gather(tp, scale, stepping, st);
     }
 }
 
@@ -2225,10 +2258,11 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
     cx = rev ? -tpn.cur_s : tpn.cur_s;
 
     tpn_step st;
-    if (rev) {
-        gatherReverse(tp, scale, stepping, &st);
-    } else {
-        gather(tp, scale, stepping, &st);
+    gatherStep(tp, scale, stepping, rev, &st);
+    if (st.opened && !capsFit()) {
+        keep_caps = 1;
+        gatherStep(tp, scale, stepping, rev, &st);
+        keep_caps = 0;
     }
     if (st.exact) {
         g_A = st.A;
