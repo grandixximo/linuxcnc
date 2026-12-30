@@ -2290,6 +2290,11 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
             n.a1 = 0.0;
         }
     }
+    /* on a speed cap the acceleration halves cycle after cycle, down to
+     * numbers the CPU is slow on */
+    if (fabs(n.a1) < 1e-12 * st.J * dt) {
+        n.a1 = 0.0;
+    }
     /* paused or aborting and at rest */
     if (scale == 0.0 && n.v1 < 0.01 * st.J * dt * dt && fabs(n.a1) < 0.01 * st.J * dt) {
         n.v1 = 0.0;
