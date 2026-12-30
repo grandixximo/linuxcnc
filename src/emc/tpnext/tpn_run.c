@@ -1733,6 +1733,14 @@ static double chooseJerk(TP_STRUCT const *tp, tpn_step const *st)
             Vtrack = tpnMin(Vtrack, con[i].Vs);
         }
     }
+    /* a brake tracked to no more than a piece ahead asks for is all that
+     * can be done for it: searched, it would brake harder than the jerk
+     * limit ahead can release */
+    for (i = 0; i < ncon; i++) {
+        if (con[i].Vs >= Vtrack) {
+            failmask[i] &= ~CHK_SOFT;
+        }
+    }
 
     fail_last = -1;
     for (i = 0; i < ncon; i++) {
