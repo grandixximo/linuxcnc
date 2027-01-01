@@ -29,6 +29,13 @@ typedef struct {
     double V, A, J;
 } tpn_lim;
 
+/* what the limits of a curved piece allow along the path at no speed,
+ * where its curvature takes nothing, see tpnSlowLim(); A0 = 0: not known,
+ * J0 = 0: a trapezoidal profile, whose jerk is no limit to keep */
+typedef struct {
+    double A0, C0, J0;
+} tpn_slow;
+
 /* A ramp of the backward envelope: down to speed E at S with no
  * acceleration left, under limits A and J (braking scale applied) and
  * below the smallest speed cap V of the pieces it crosses. J = 0: none.
@@ -185,10 +192,18 @@ typedef struct {
     int exact;
     int rev_ok;             /* may be run backwards: no tap, sync or indexer */
     double hump_t;          /* speed humps shorter than this are flattened, s */
-    /* what the limits of an arc allow along the path at no speed, where
-     * its curvature takes nothing, see tpnSlowLim(); A0 = 0: not known,
-     * J0 = 0: a trapezoidal profile, whose jerk is no limit to keep */
-    double A0, C0, J0;
+    tpn_slow slow;          /* of an arc */
+    /* The blend at the start as one inside a chain, chainGrade(): its
+     * limits at no speed, and for the caps as they are and opened up its
+     * limits as laid out, the speed it can be left at at most from the
+     * last slow point and entered at for the next, whether it has its
+     * speed cap from the latter, and the speed and acceleration at its
+     * end of the speed-up from the last slow point. */
+    tpn_slow slow_in;
+    tpn_lim laid[2];
+    double Vrise[2], Vfall[2];
+    int fall[2];
+    double rise_v[2], rise_a[2];
     /* A point-to-point move (G53.4 to G53.7) has its joint count here, 0
      * for any other move. Its joints run on the straight line from jq0
      * to jq1 and s is the joint space distance along it; geom is the
@@ -503,7 +518,7 @@ static inline tpn_lim const *tpnEndLim(tpn_seg const *sg, int end, int hi)
 }
 
 /*
- * The limits A and J of an interior part at a speed v below its cap,
+ * The limits A and J of a curved piece at a speed v below its cap,
  * where the curvature leaves more than at the cap. With g, g1 and g2 the
  * bounds of the derivatives of an axis, tpnLimitsAt() allows
  *   (acc - v^2 g1) / g  and  (jerk - v^3 g2) / (9 v g1)
@@ -512,26 +527,29 @@ static inline tpn_lim const *tpnEndLim(tpn_seg const *sg, int end, int hi)
  * Two thirds of (jerk - v^3 g2) / g are left for J, no less than the
  * chord in v^3 from J0.
  */
-static inline void tpnSlowLim(tpn_seg const *sg, tpn_lim const *lim, double v, double *A, double *J)
+static inline void tpnSlowAt(tpn_slow const *sl, tpn_lim const *lim, double v, double *A, double *J)
 {
-    double r, r3, Ar, Jr, Cr;
+    double r = v / lim->V, r3 = r * r * r;
+    double Cr = sl->C0 - (sl->C0 - lim->A * lim->V) * r3;
+    *J = sl->J0 - (sl->J0 - 2.0 / 3.0 * lim->J) * r3;
+    *A = sl->A0 - (sl->A0 - lim->A) * r * r;
+    if (*A * v > Cr) {
+        *A = Cr / v;
+    }
+}
+
+/* the same where neither comes out lower than at the cap, else those */
+static inline void tpnSlowLim(tpn_slow const *sl, tpn_lim const *lim, double v, double *A, double *J)
+{
+    if (sl->A0 > 0.0 && v < lim->V) {
+        tpnSlowAt(sl, lim, v, A, J);
+        if (*A > lim->A && (*J > lim->J || sl->J0 <= 0.0)) {
+            *J = tpnMax(*J, lim->J);
+            return;
+        }
+    }
     *A = lim->A;
     *J = lim->J;
-    if (sg->A0 <= 0.0 || v >= lim->V) {
-        return;
-    }
-    r = v / lim->V;
-    r3 = r * r * r;
-    Jr = sg->J0 - (sg->J0 - 2.0 / 3.0 * lim->J) * r3;
-    Ar = sg->A0 - (sg->A0 - lim->A) * r * r;
-    Cr = sg->C0 - (sg->C0 - lim->A * lim->V) * r3;
-    if (Ar * v > Cr) {
-        Ar = Cr / v;
-    }
-    if (Ar > lim->A && (Jr > lim->J || sg->J0 <= 0.0)) {
-        *A = Ar;
-        *J = tpnMax(Jr, lim->J);
-    }
 }
 
 /* queue build, tpn_plan.c */

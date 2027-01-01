@@ -145,8 +145,9 @@ static void envStart(tpn_env *ev, double S, double E, int dep)
  * the next piece is the plain backward step; a longer one is not cut
  * into a ramp per piece, which with short pieces would lose most of the
  * speed. Where a piece takes its own cap, every older ramp stays under
- * that cap and the one starting there is above them all: they go. */
-static double envPiece(tpn_env *ev, tpn_lim const *lim, double Pa)
+ * that cap and the one starting there is above them all: they go. A ramp
+ * across the piece keeps under Vx. */
+static double envPiece(tpn_env *ev, tpn_lim const *lim, double Vx, double Pa)
 {
     double c[TPN_ENV_RAMPS + 1], E = 0.0;
     int k, m;
@@ -157,12 +158,12 @@ static double envPiece(tpn_env *ev, tpn_lim const *lim, double Pa)
         ev->capped = 0;
         ev->m.A = tpnMin(ev->m.A, lim->A);
         ev->m.J = tpnMin(ev->m.J, lim->J);
-        ev->m.V = tpnMin(ev->m.V, lim->V);
+        ev->m.V = tpnMin(ev->m.V, Vx);
         if (ev->def.J > 0.0) {
             int end = ev->def.S == g_end;
             ev->def.A = tpnMin(ev->def.A, (end ? limRound(lim->A) : lim->A) * TPN_BRAKE_SCALE);
             ev->def.J = tpnMin(ev->def.J, (end ? limRound(lim->J) : lim->J) * TPN_BRAKE_SCALE);
-            ev->def.V = tpnMin(ev->def.V, lim->V);
+            ev->def.V = tpnMin(ev->def.V, Vx);
         }
         return ev->E;
     }
@@ -196,14 +197,14 @@ static double envPiece(tpn_env *ev, tpn_lim const *lim, double Pa)
     ev->def = ev->r[best];
     ev->def.A *= TPN_BRAKE_SCALE;
     ev->def.J *= TPN_BRAKE_SCALE;
-    ev->def.V = tpnMin(ev->def.V, lim->V);
+    ev->def.V = tpnMin(ev->def.V, Vx);
     ev->ddep = ev->dep[best];
     /* Keep the best, then start one here. A ramp started further on is
      * already speeding up where a new one starts from no acceleration:
      * the furthest is always kept, and of two close ones the further. */
     int far = 0;
     for (k = 0; k < ev->nr; k++) {
-        ev->r[k].V = tpnMin(ev->r[k].V, lim->V);
+        ev->r[k].V = tpnMin(ev->r[k].V, Vx);
         if (ev->r[k].S > ev->r[far].S) {
             far = k;
         }
@@ -247,7 +248,7 @@ void tpnRevEnvStart(double x, double E)
 
 double tpnRevEnvPiece(tpn_lim const *lim, double x, tpn_ramp *r)
 {
-    double E = envPiece(&rev_env, lim, x);
+    double E = envPiece(&rev_env, lim, lim->V, x);
     *r = rev_env.def;
     return E;
 }
@@ -536,6 +537,14 @@ void tpnEnvReset(void)
     tpn.ngen = 0;
 }
 
+/* The speed cap a ramp across piece k of sg keeps under: the cap of the
+ * piece, but one chainGrade() lowered for the brake to the next slow
+ * point is no less than any such ramp has there. */
+static double crossCap(tpn_seg const *sg, int k, int h, tpn_lim const *lim)
+{
+    return k == 0 && sg->fall[h] ? sg->laid[h].V : lim->V;
+}
+
 /* Backward envelope from zero speed at the end of the queue and at every
  * stop, for both sets of limits, under the tangential jerk limits: from
  * the envelope at its entry with no acceleration every speed cap and stop
@@ -630,8 +639,8 @@ static void backwardPass(void)
             g_em[1].A = tpnMin(g_em[1].A, limRound(lh->A));
             g_em[1].J = tpnMin(g_em[1].J, limRound(lh->J));
             g_em[1].V = tpnMin(g_em[1].V, lh->V);
-            double E = envPiece(&lo, lim, Pa);
-            double E_hi = one ? E : envPiece(&hi, lh, Pa);
+            double E = envPiece(&lo, lim, crossCap(sg, k, 0, lim), Pa);
+            double E_hi = one ? E : envPiece(&hi, lh, crossCap(sg, k, 1, lh), Pa);
             if (one) {
                 hi.capped = lo.capped;
             }
@@ -1870,6 +1879,34 @@ static void chainRoundLim(tpn_lim *l, double vwant)
     l->J = chainRound(l->J, TPN_CHAIN_ABITS);
 }
 
+/* lower sl to the limits at no speed of a piece with these bounds, of the
+ * axes and with jb of the joints */
+static void atRest(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
+        tpn_jb const *jb, tpn_slow *sl)
+{
+    double fj = tpn.emcmotStatus->planner_type == 1 ? 2.0 / 3.0 : 0.0;
+    int i;
+    for (i = 0; i < TPN_NAX; i++) {
+        if (G->v[i] > TPN_TINY) {
+            sl->A0 = tpnMin(sl->A0, ax->acc[i] / G->v[i]);
+            sl->J0 = tpnMin(sl->J0, fj * ax->jerk[i] / G->v[i]);
+        }
+        if (G1->v[i] > TPN_TINY) {
+            sl->C0 = tpnMin(sl->C0, ax->jerk[i] / (9.0 * G1->v[i]));
+        }
+    }
+    for (i = 0; jb && i < tpn.jl.n; i++) {
+        if (jb->G[i] > TPN_TINY) {
+            sl->A0 = tpnMin(sl->A0, tpn.jl.acc[i] / jb->G[i]);
+            sl->J0 = tpnMin(sl->J0, fj * tpn.jl.jerk[i] / jb->G[i]);
+        }
+        double g1 = jb->G1s[i] + jb->G1u[i];
+        if (g1 > TPN_TINY) {
+            sl->C0 = tpnMin(sl->C0, tpn.jl.jerk[i] / (9.0 * g1));
+        }
+    }
+}
+
 static void chainWeights(tpn_seg const *prev, tpn_seg const *sg, tpn_vec *w)
 {
     double tol = tpnMin(prev->tolerance, sg->tolerance) * TPN_TOL_SCALE;
@@ -1881,11 +1918,11 @@ static void chainWeights(tpn_seg const *prev, tpn_seg const *sg, tpn_vec *w)
     }
 }
 
-/* limits of the chain blend b between prev and sg, and those with the
- * curvature caps opened up; zero if it cannot be run */
+/* limits of the chain blend b between prev and sg, those with the
+ * curvature caps opened up, and at no speed; zero if it cannot be run */
 static int chainLimits(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg const *prev,
         tpn_seg const *sg, tpn_blend const *b, tpn_lim *lim, tpn_lim *sub, tpn_lim *hi,
-        tpn_lim *sub_hi)
+        tpn_lim *sub_hi, tpn_slow *slow)
 {
     tpn_parts pt;
     int k;
@@ -1904,6 +1941,10 @@ static int chainLimits(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg const *
     for (k = 0; k < TPN_NSUB; k++) {
         chainRoundLim(&sub_hi[k], pt.vwant);
     }
+    slow->A0 = slow->C0 = slow->J0 = TPN_BIG;
+    for (k = 0; k < TPN_NSUB; k++) {
+        atRest(ax, &pt.G[k], &pt.G1[k], 0, slow);
+    }
     return 1;
 }
 
@@ -1919,6 +1960,7 @@ static int chainJoin(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tp
     tpn_blend b, rb;
     tpn_lim lim, hi, sub[TPN_NSUB], sub_hi[TPN_NSUB];
     tpn_lim rlim, rhi, rsub[TPN_NSUB], rsub_hi[TPN_NSUB];
+    tpn_slow slow, rslow;
     int k, h, relay;
 
     if (!(amax > 0.0) || !chainLine(prev) || !chainLine(sg) || tpn.jtail.valid
@@ -1958,14 +2000,14 @@ static int chainJoin(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tp
             tpnBlendInit(&rb, ob->H, &q0, &d0, &dd0, &P, &T, &K);
             chainWeights(pp, prev, &wr);
             if (blendDeviation(pp, prev, &rb, &wr, 1.0) > 1.0
-                    || !chainLimits(tp, ax, pp, prev, &rb, &rlim, rsub, &rhi, rsub_hi)) {
+                    || !chainLimits(tp, ax, pp, prev, &rb, &rlim, rsub, &rhi, rsub_hi, &rslow)) {
                 continue;
             }
         }
         tpnBlendInit(&b, ha + hb, relay ? &P : &p0, relay ? &T : &prev->geom.g,
                 relay ? &K : &zero, &p1, &sg->geom.g, &zero);
         if (blendDeviation(prev, sg, &b, &w, 1.0) <= 1.0
-                && chainLimits(tp, ax, prev, sg, &b, &lim, sub, &hi, sub_hi)
+                && chainLimits(tp, ax, prev, sg, &b, &lim, sub, &hi, sub_hi, &slow)
                 && reachable(segEnd(prev) - ha, lim.V)) {
             break;
         }
@@ -1988,7 +2030,10 @@ static int chainJoin(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tp
             rhi.J = tpnMin(rhi.J, prev->lim_sub_hi[k].J);
         }
         prev->bin = rb;
-        prev->lim_bin = rlim;
+        prev->lim_bin = prev->laid[0] = rlim;
+        prev->laid[1] = rhi;
+        prev->slow_in = rslow;
+        prev->fall[0] = prev->fall[1] = 0;
         prev->nsub = 1;
         for (k = 0; k < TPN_NSUB; k++) {
             prev->lim_sub[k] = rlim;
@@ -2352,11 +2397,32 @@ static void blendEnd(tpn_blend const *b, int end, tpn_vec *p, tpn_vec *d, tpn_ve
     }
 }
 
-static void chainTake(tpn_seg *sg, tpn_blend const *b, tpn_lim lim, tpn_lim hi)
+/* a blend laid before the last move has new limits */
+static void chainNote(tpn_lim const *lim, tpn_lim const *hi)
+{
+    int h;
+    for (h = 0; h < 2; h++) {
+        tpn_lim const *l = h ? hi : lim;
+        g_avgl[h].A = tpnMin(g_avgl[h].A, limRound(l->A));
+        g_avgl[h].J = tpnMin(g_avgl[h].J, limRound(l->J));
+        g_avgl[h].V = tpnMin(g_avgl[h].V, l->V);
+    }
+    tpn.A_lo = tpnMin(tpn.A_lo, lim->A);
+    tpn.J_lo = tpnMin(tpn.J_lo, lim->J);
+    if (tpn.slow_A < TPN_BIG) {
+        tpn.slow_A = tpnMin(tpn.slow_A, lim->A);
+        tpn.slow_J = tpnMin(tpn.slow_J, lim->J);
+    }
+}
+
+static void chainTake(tpn_seg *sg, tpn_blend const *b, tpn_lim lim, tpn_lim hi, tpn_slow slow)
 {
     int k, h;
     sg->bin = *b;
-    sg->lim_bin = lim;
+    sg->lim_bin = sg->laid[0] = lim;
+    sg->laid[1] = hi;
+    sg->slow_in = slow;
+    sg->fall[0] = sg->fall[1] = 0;
     sg->nsub = 1;
     for (k = 0; k < TPN_NSUB; k++) {
         sg->lim_sub[k] = lim;
@@ -2365,18 +2431,7 @@ static void chainTake(tpn_seg *sg, tpn_blend const *b, tpn_lim lim, tpn_lim hi)
             depSet(sg, h, k, 0);
         }
     }
-    for (h = 0; h < 2; h++) {
-        tpn_lim const *l = h ? &hi : &lim;
-        g_avgl[h].A = tpnMin(g_avgl[h].A, limRound(l->A));
-        g_avgl[h].J = tpnMin(g_avgl[h].J, limRound(l->J));
-        g_avgl[h].V = tpnMin(g_avgl[h].V, l->V);
-    }
-    tpn.A_lo = tpnMin(tpn.A_lo, lim.A);
-    tpn.J_lo = tpnMin(tpn.J_lo, lim.J);
-    if (tpn.slow_A < TPN_BIG) {
-        tpn.slow_A = tpnMin(tpn.slow_A, lim.A);
-        tpn.slow_J = tpnMin(tpn.slow_J, lim.J);
-    }
+    chainNote(&lim, &hi);
 }
 
 /* Lay the chain at the middle of line j at the average, half width h:
@@ -2391,6 +2446,7 @@ static int chainPlace(TP_STRUCT const *tp, tpn_axlim const *ax, int j, double h,
     tpn_vec P, T, K, p, dp, ddp, w;
     tpn_blend b0, b1;
     tpn_lim l0, hi0, l1, hi1, s0[TPN_NSUB], s1[TPN_NSUB];
+    tpn_slow w0, w1;
     clAverage(j, l->s + 0.5 * l->L, h, h1, d, t, kk);
     tpnGeomEval(&sg->geom, 0.5 * sg->geom.L, &P, 0, 0);
     for (m = 0; m < TPN_NAX; m++) {
@@ -2408,12 +2464,12 @@ static int chainPlace(TP_STRUCT const *tp, tpn_axlim const *ax, int j, double h,
     }
     chainWeights(sg, nx, &w);
     if (blendDeviation(sg, nx, &b1, &w, 1.0) > 1.0
-            || !chainLimits(tp, ax, pp, sg, &b0, &l0, s0, &hi0, s1)
-            || !chainLimits(tp, ax, sg, nx, &b1, &l1, s0, &hi1, s1)) {
+            || !chainLimits(tp, ax, pp, sg, &b0, &l0, s0, &hi0, s1, &w0)
+            || !chainLimits(tp, ax, sg, nx, &b1, &l1, s0, &hi1, s1, &w1)) {
         return 0;
     }
-    chainTake(sg, &b0, l0, hi0);
-    chainTake(nx, &b1, l1, hi1);
+    chainTake(sg, &b0, l0, hi0, w0);
+    chainTake(nx, &b1, l1, hi1, w1);
     g_avg0 = g_avg0 > 0 ? tpnMin(g_avg0, q) : q;
     return 1;
 }
@@ -2543,6 +2599,242 @@ static void chainAverage(TP_STRUCT const *tp, tpn_axlim const *ax)
         }
     }
     g_r = &g_runs[g_cur];
+}
+
+/* -------------------------------------------- limits along a chain
+ *
+ * The acceleration a bend leaves along the path falls fast with the
+ * speed, and a line has one limit, the one left at its speed cap. Where
+ * the motion cannot get to that cap, close to a stop or a sharp corner,
+ * the line gets a lower one: what the motion can reach from the last slow
+ * point, or still brake from for the next, and the acceleration and jerk
+ * left at that speed. */
+#define TPN_GRADE_ROOM 1.02     /* the cap above what is reached, rounded down */
+#define TPN_GRADE_OUT 0.5       /* of the speed an acceleration let go still
+                                 * gains, how much the cap has room for */
+#define TPN_GRADE_LEAST 0.95    /* a cap lowered by less is left alone */
+#define TPN_GRADE_GAIN 1.1      /* and one that gains less acceleration */
+#define TPN_GRADE_JERK 0.8      /* or leaves less of the jerk */
+#define TPN_GRADE_BACK 200      /* moves a slow point is looked at back from */
+
+/* a blend that takes limits by the speed */
+static int graded(tpn_seg const *sg)
+{
+    return sg->chain && sg->nsub == 1 && sg->h_in > 0.0;
+}
+
+/* the limits of the blend of sg, lo or hi, at a speed cap V, its own ones
+ * where a lower cap gains too little acceleration */
+static tpn_lim gradeLim(tpn_seg const *sg, int hi, double V)
+{
+    tpn_lim const *l = &sg->laid[hi], *at = &sg->laid[V < sg->laid[0].V ? 0 : 1];
+    tpn_lim g;
+    if (V >= TPN_GRADE_LEAST * l->V) {
+        return *l;
+    }
+    tpnSlowAt(&sg->slow_in, at, V, &g.A, &g.J);
+    if (sg->slow_in.J0 <= 0.0) {
+        g.J = at->J;
+    }
+    if (g.A < TPN_GRADE_GAIN * l->A || g.J < TPN_GRADE_JERK * l->J) {
+        return *l;
+    }
+    g.V = chainRound(V, TPN_CHAIN_VBITS);
+    g.A = chainRound(g.A, TPN_CHAIN_ABITS);
+    g.J = chainRound(g.J, TPN_CHAIN_ABITS);
+    return g;
+}
+
+/* the fastest speed-up over D from *v and *a under A and J */
+static void gradeRun(double *v, double *a, double A, double J, double D)
+{
+    double a0 = tpnMin(*a, A), t = (A - a0) / J;
+    double d = *v * t + 0.5 * a0 * t * t + J * t * t * t / 6.0;
+    int k;
+    if (d <= D) {
+        *v += a0 * t + 0.5 * J * t * t;
+        *v = sqrt(*v * *v + 2.0 * A * (D - d));
+        *a = A;
+        return;
+    }
+    /* still ramping up at the end: from above, where Newton converges */
+    for (k = 0; k < 6; k++) {
+        d = *v * t + 0.5 * a0 * t * t + J * t * t * t / 6.0;
+        t -= (d - D) / (*v + a0 * t + 0.5 * J * t * t);
+    }
+    *v += a0 * t + 0.5 * J * t * t;
+    *a = a0 + J * t;
+}
+
+/* The same across the blend of sg, lo or hi. Returns the speed cap that
+ * leaves room for it, and for the share out of what an acceleration let go
+ * at the end still gains. */
+static double gradeReach(tpn_seg const *sg, int hi, double *v, double *a, double out)
+{
+    double D = sg->h_pre + sg->h_in, v1 = *v, a1 = *a, top = *v;
+    int k;
+    for (k = 0; k < 3; k++) {
+        tpn_lim g = gradeLim(sg, hi, tpnMax(top, 1e-3 * sg->laid[hi].V));
+        v1 = *v;
+        a1 = *a;
+        gradeRun(&v1, &a1, g.A, g.J, D);
+        top = v1 + out * 0.5 * a1 * a1 / g.J;
+    }
+    *v = v1;
+    *a = a1;
+    return TPN_GRADE_ROOM * top;
+}
+
+/* and along the interior of sg */
+static void gradeInt(tpn_seg const *sg, double *v, double *a)
+{
+    double D = ownedEnd(sg) - sg->S0 - sg->h_in;
+    if (!sg->full && D > 0.0 && sg->lim_int.J > 0.0) {
+        gradeRun(v, a, sg->lim_int.A, sg->lim_int.J, D);
+        *v = tpnMin(*v, sg->lim_int_hi.V);
+    }
+}
+
+/* the speed-up up to the end of the blend of move i, from the one before */
+static void gradeRise(int i, int hi)
+{
+    tpn_seg *sg = seg(i);
+    double v = 0.0, a = 0.0, top = TPN_BIG;
+    if (graded(sg) && i > 0) {
+        tpn_seg const *pr = seg(i - 1);
+        v = pr->rise_v[hi];
+        a = pr->rise_a[hi];
+        gradeInt(pr, &v, &a);
+        top = gradeReach(sg, hi, &v, &a, TPN_GRADE_OUT);
+        if (top >= sg->laid[hi].V) {
+            top = TPN_BIG;
+            v = tpnMin(v, sg->laid[hi].V);
+            a = 0.0;
+        }
+    } else if (sg->h_in > 0.0) {
+        v = (hi ? sg->lim_sub_hi : sg->lim_sub)[sg->nsub - 1].V;
+    }
+    sg->Vrise[hi] = top;
+    sg->rise_v[hi] = v;
+    sg->rise_a[hi] = a;
+}
+
+/* The limits the blend of sg should have, and whether its speed caps are
+ * from the slow-down. Returns nonzero if it has other limits. The opened
+ * cap is no lower than the other: a brake counts on the limits of the one
+ * and is run on those of the other. */
+static int gradeBoth(tpn_seg const *sg, tpn_lim *g, int *fall)
+{
+    int h;
+    for (h = 1; h >= 0; h--) {
+        g[h] = gradeLim(sg, h, tpnMin(sg->Vrise[h], sg->Vfall[h]));
+        fall[h] = sg->Vfall[h] < TPN_BIG && sg->Vfall[h] <= sg->Vrise[h];
+    }
+    if (g[1].V < g[0].V) {
+        g[0] = g[1];
+        fall[0] = fall[1];
+    }
+    return g[0].V != sg->lim_sub[0].V || g[0].A != sg->lim_sub[0].A
+        || g[0].J != sg->lim_sub[0].J || g[1].V != sg->lim_sub_hi[0].V
+        || g[1].A != sg->lim_sub_hi[0].A || g[1].J != sg->lim_sub_hi[0].J
+        || fall[0] != sg->fall[0] || fall[1] != sg->fall[1];
+}
+
+/* The slow-down to the end of the queue and to the slow points from move
+ * first on, backwards, and the speed-up on the moves from first on, lo or
+ * hi. Returns the first move looked at. */
+static int gradeWalk(int first, int hi)
+{
+    int i, last = tpn.q_len - 1;
+    double v = TPN_BIG, a = 0.0;
+    for (i = tpnMax(first, 0); i <= last; i++) {
+        gradeRise(i, hi);
+    }
+    for (i = last; i >= 0 && i >= first - TPN_GRADE_BACK; i--) {
+        tpn_seg *sg = seg(i);
+        if (ownedStart(sg) <= tpn.cur_s) {
+            break;
+        }
+        if (v < TPN_BIG) {
+            gradeInt(sg, &v, &a);
+        }
+        if (!graded(sg)) {
+            if (i < first) {
+                break;
+            }
+            /* the last blend of a chain is laid out again with the next
+             * line */
+            v = sg->h_in <= 0.0 ? 0.0 : sg->chain && i == last ? TPN_BIG
+                : (hi ? sg->lim_sub_hi : sg->lim_sub)[0].V;
+            a = 0.0;
+            continue;
+        }
+        double own = tpnMin(sg->laid[hi].V, sg->Vrise[hi]), top = TPN_BIG;
+        if (v < own) {
+            top = gradeReach(sg, hi, &v, &a, 0.0);
+        }
+        if (top >= own) {
+            top = TPN_BIG;
+            v = tpnMin(v, own);
+            a = 0.0;
+        }
+        int same = sg->Vfall[hi] == top;
+        sg->Vfall[hi] = top;
+        if (i < first && same) {
+            /* and so are those further back */
+            break;
+        }
+    }
+    return i < 0 ? 0 : i;
+}
+
+/* Grade the chains from move first on, whose blends were laid anew, and
+ * back from the slow points there. */
+static void chainGrade(TP_STRUCT const *tp, int first)
+{
+    int i, k, h, last = tpn.q_len - 1, low, fall[2];
+    tpn_lim g[2];
+    if (!(tpn.emcmotConfig->chainAngle > 0.0) || tp->reverse_run != TC_DIR_FORWARD) {
+        return;
+    }
+    low = gradeWalk(first, 0);
+    k = gradeWalk(first, 1);
+    low = k < low ? k : low;
+    while (low <= last && !(graded(seg(low)) && gradeBoth(seg(low), g, fall))) {
+        low++;
+    }
+    /* only where the motion can still stop ahead of it; what comes before
+     * stays, and its speed caps hold for every ramp */
+    for (i = low, k = 1; low <= last && !reachable(ownedStart(seg(low)), 0.0); k *= 2) {
+        low += k;
+    }
+    for (; i < low && i <= last; i++) {
+        seg(i)->fall[0] = seg(i)->fall[1] = 0;
+    }
+    if (low > last) {
+        return;
+    }
+    for (i = low; i <= last; i++) {
+        tpn_seg *sg = seg(i);
+        if (!graded(sg) || !gradeBoth(sg, g, fall)) {
+            continue;
+        }
+        sg->lim_bin = g[0];
+        for (k = 0; k < TPN_NSUB; k++) {
+            sg->lim_sub[k] = g[0];
+            sg->lim_sub_hi[k] = g[1];
+        }
+        for (h = 0; h < 2; h++) {
+            sg->fall[h] = fall[h];
+        }
+        chainNote(&g[0], &g[1]);
+    }
+    if (tpn.slow_A < TPN_BIG && tpn.slow_P >= ownedStart(seg(low))) {
+        tpn.slow_A = tpn.slow_J = TPN_BIG;
+    }
+    if (low > 0) {
+        g_avg0 = g_avg0 > 0 ? tpnMin(g_avg0, low) : low;
+    }
 }
 
 /* a stop for want of a faster blend, which sg may overlap with */
@@ -2791,33 +3083,10 @@ static int singularFloor(tpn_lim *lim, tpn_lim const *axl, double vfloor)
 static void arcAtRest(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
         tpn_jb const *jb, tpn_seg *sg)
 {
-    double A = TPN_BIG, C = TPN_BIG, J = TPN_BIG;
-    int i;
-    if (sg->geom.type != TPN_ARC || sg->sync == TC_SYNC_POSITION) {
-        return;
+    if (sg->geom.type == TPN_ARC && sg->sync != TC_SYNC_POSITION) {
+        sg->slow.A0 = sg->slow.C0 = sg->slow.J0 = TPN_BIG;
+        atRest(ax, G, G1, jb, &sg->slow);
     }
-    for (i = 0; i < TPN_NAX; i++) {
-        if (G->v[i] > TPN_TINY) {
-            A = tpnMin(A, ax->acc[i] / G->v[i]);
-            J = tpnMin(J, ax->jerk[i] / G->v[i]);
-        }
-        if (G1->v[i] > TPN_TINY) {
-            C = tpnMin(C, ax->jerk[i] / (9.0 * G1->v[i]));
-        }
-    }
-    for (i = 0; jb && i < tpn.jl.n; i++) {
-        if (jb->G[i] > TPN_TINY) {
-            A = tpnMin(A, tpn.jl.acc[i] / jb->G[i]);
-            J = tpnMin(J, tpn.jl.jerk[i] / jb->G[i]);
-        }
-        double g1 = jb->G1s[i] + jb->G1u[i];
-        if (g1 > TPN_TINY) {
-            C = tpnMin(C, tpn.jl.jerk[i] / (9.0 * g1));
-        }
-    }
-    sg->A0 = A;
-    sg->C0 = C;
-    sg->J0 = tpn.emcmotStatus->planner_type == 1 ? 2.0 / 3.0 * J : 0.0;
 }
 
 /* The middle of a long arc runs at a steady speed and needs little of
@@ -2859,6 +3128,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
         double ini_maxvel, double vlimit_scale, unsigned char enables, char atspeed,
         int indexer_jnum, struct state_tag_t tag)
 {
+    int h;
     tpn_axlim ax;
     tpn_vec G, G1, G2;
     tpn_jb jb, jbp[TPN_NINT];
@@ -2907,7 +3177,12 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     sg->stop_in = sg->lap_in = 0;
     sg->active = 0;
     sg->exact = 0;
-    sg->A0 = sg->C0 = sg->J0 = 0.0;
+    sg->slow.A0 = sg->slow_in.A0 = 0.0;
+    for (h = 0; h < 2; h++) {
+        sg->Vrise[h] = sg->Vfall[h] = TPN_BIG;
+        sg->rise_v[h] = sg->rise_a[h] = 0.0;
+        sg->fall[h] = 0;
+    }
     sg->tap = 0;
     if (tp->syncdio.anychanged) {
         sg->syncdio = tp->syncdio;
@@ -3078,6 +3353,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     tp->done = 0;
     tpn.emcmotStatus->tcqlen = tpn.q_len;
     chainAverage(tp, &ax);
+    chainGrade(tp, g_avg0 > 0 ? tpnMin(g_avg0, tpn.q_len - 2) : tpn.q_len - 2);
     backwardPass();
     g_relaid = 0;
     return TP_ERR_OK;
