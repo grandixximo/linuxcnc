@@ -17,6 +17,13 @@ c = linuxcnc.command()
 s = linuxcnc.stat()
 e = linuxcnc.error_channel()
 
+# a realtime host may report a late servo period; not this test's error
+def poll():
+    while True:
+        m = e.poll()
+        if not m or "Unexpected realtime delay" not in m[1]:
+            return m
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 linuxcnc_util.LinuxCNC(command=c, status=s).home_all()
@@ -32,7 +39,7 @@ def error(msg):
 def drain():
     got = []
     while True:
-        m = e.poll()
+        m = poll()
         if not m:
             return got
         got.append(m)

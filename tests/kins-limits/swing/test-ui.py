@@ -29,6 +29,13 @@ c = linuxcnc.command()
 s = linuxcnc.stat()
 e = linuxcnc.error_channel()
 
+# a realtime host may report a late servo period; not this test's error
+def poll():
+    while True:
+        m = e.poll()
+        if not m or "Unexpected realtime delay" not in m[1]:
+            return m
+
 errors = 0
 
 def error(what):
@@ -43,7 +50,7 @@ def joints():
 def drain():
     said = []
     while True:
-        m = e.poll()
+        m = poll()
         if not m:
             return said
         said.append(m)

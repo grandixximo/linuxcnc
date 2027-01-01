@@ -19,6 +19,13 @@ c = linuxcnc.command()
 s = linuxcnc.stat()
 e = linuxcnc.error_channel()
 
+# a realtime host may report a late servo period; not this test's error
+def poll():
+    while True:
+        m = e.poll()
+        if not m or "Unexpected realtime delay" not in m[1]:
+            return m
+
 errors = 0
 
 def error(msg):
@@ -28,7 +35,7 @@ def error(msg):
 
 def drain():
     while True:
-        m = e.poll()
+        m = poll()
         if not m:
             return
         print("channel:", m)
@@ -63,7 +70,7 @@ def mdi(cmd, expect=None):
         wait_for("the error for %r" % cmd, lambda: s.interp_state == linuxcnc.INTERP_IDLE)
         deadline = time.time() + 10
         while True:
-            m = e.poll()
+            m = poll()
             if m:
                 print("channel:", m)
                 if expect in m[1]:
@@ -90,7 +97,7 @@ def program():
     c.wait_complete(60)
     deadline = time.time() + 10
     while time.time() < deadline:
-        m = e.poll()
+        m = poll()
         if not m:
             time.sleep(0.02)
             continue
