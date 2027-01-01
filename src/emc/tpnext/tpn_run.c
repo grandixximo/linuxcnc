@@ -1832,7 +1832,15 @@ static double chooseJerk(TP_STRUCT const *tp, tpn_step const *st)
          * out with the jerk limit ahead */
         double Ja = jerkAhead(st, dt);
         double jt = tpnMin(jhi, tpnMax(jlo, (-accAhead(st, Ja, jlo, dt) - tpn.cur_a) / dt));
-        j = tpnMin(j, jerkTrack(Vtrack, jt, jhi, Ja, dt));
+        double js = jerkTrack(Vtrack, jt, jhi, Ja, dt);
+        /* A stop already let go: with any less jerk the speed would be
+         * gone with deceleration left, whatever a constraint ahead asks
+         * for, as long as the motion rests before the next stop. */
+        stepState(js, dt, &n);
+        double t = -n.a1 / Ja;
+        int rests = Vtrack <= 0.0 && js > jt && n.a1 < 0.0
+            && n.s1 + n.v1 * t + 0.5 * n.a1 * t * t + Ja * t * t * t / 6.0 <= st->Sstop;
+        j = rests ? js : tpnMin(j, js);
     }
     return j;
 }
