@@ -1782,7 +1782,7 @@ static double cornerTime(tpn_seg const *prev, tpn_seg const *sg, double h, tpn_l
  * curvature, that of the circles the corners on both sides of the line
  * call for. The curve passes inside every corner and as far outside the
  * middle of every line, as a curve does that its chords were cut from;
- * it is taken only where it stays within the G64 P tolerance of both
+ * it is taken only where it stays within the G64 P and E tolerances of both
  * lines, else the corner is blended on its own.
  *
  * The blend of the last line queued ends straight, as nothing is known
@@ -1790,8 +1790,9 @@ static double cornerTime(tpn_seg const *prev, tpn_seg const *sg, double h, tpn_l
  * laid out again with the curvature the new corner gives its end, as long
  * as the motion can still stop ahead of it. */
 
-/* a line a chain may smooth: a feed move in XYZ alone, within a
- * tolerance, of its own limits along its whole length */
+/* a line a chain may smooth: a feed move that moves XYZ, whatever moves
+ * along with them, within a tolerance of each kind of axis that moves,
+ * of its own limits along its whole length */
 static int chainLine(tpn_seg const *sg)
 {
     int i;
@@ -1801,12 +1802,13 @@ static int chainLine(tpn_seg const *sg)
             || (lmax > 0.0 && sg->geom.L > lmax)) {
         return 0;
     }
-    for (i = 3; i < TPN_NAX; i++) {
-        if (sg->geom.g.v[i] != 0.0) {
+    for (i = 0; i < TPN_NAX && !(sg->ang_tolerance > 0.0); i++) {
+        if (sg->geom.g.v[i] != 0.0 && (tpn.ang_mask & (1u << i))) {
             return 0;
         }
     }
-    return 1;
+    /* else the feed is the length along the other axes */
+    return sg->geom.g.v[0] != 0.0 || sg->geom.g.v[1] != 0.0 || sg->geom.g.v[2] != 0.0;
 }
 
 /* The chain where it passes the middle of the line b, between the lines
@@ -1826,7 +1828,8 @@ static int chainLine(tpn_seg const *sg)
  * corner turning by t, and the path parameter runs along the lines: the
  * curve is followed at that rate, the mean of the two corners here, not
  * at 1 where the blends meet and slower between, a ripple of the speed
- * along the path at every line. */
+ * along the path at every line. The axes other than XYZ go along with
+ * them: their way is no shorter for the rounding. */
 static void chainKnot(tpn_seg const *a, tpn_seg const *b, tpn_seg const *c, tpn_vec *P,
         tpn_vec *T, tpn_vec *K)
 {
@@ -1842,10 +1845,18 @@ static void chainKnot(tpn_seg const *a, tpn_seg const *b, tpn_seg const *c, tpn_
     int i;
     tpnGeomEval(&b->geom, 0.5 * b->geom.L, P, 0, 0);
     for (i = 0; i < TPN_NAX; i++) {
-        double k = i < 3 ? ka * (ca * tb[i] - ta[i]) + kc * (tc[i] - cc * tb[i]) : 0.0;
+        double k;
+        if (i < 3) {
+            k = ka * (ca * tb[i] - ta[i]) + kc * (tc[i] - cc * tb[i]);
+            T->v[i] = m * tb[i];
+            K->v[i] = m * m * q * k;
+        } else {
+            k = (tb[i] - ta[i]) / (a->geom.L + b->geom.L)
+                + (tc[i] - tb[i]) / (b->geom.L + c->geom.L);
+            T->v[i] = tb[i];
+            K->v[i] = k;
+        }
         P->v[i] -= k * b->geom.L * b->geom.L / 16.0;
-        T->v[i] = m * tb[i];
-        K->v[i] = m * m * q * k;
     }
 }
 
@@ -1910,7 +1921,10 @@ static void atRest(tpn_axlim const *ax, tpn_vec const *G, tpn_vec const *G1,
 static void chainWeights(tpn_seg const *prev, tpn_seg const *sg, tpn_vec *w)
 {
     double tol = tpnMin(prev->tolerance, sg->tolerance) * TPN_TOL_SCALE;
-    double atol = prev->ang_tolerance * TPN_TOL_SCALE;
+    /* a line without one does not turn */
+    double atol = TPN_TOL_SCALE * (prev->ang_tolerance > 0.0 && sg->ang_tolerance > 0.0
+        ? tpnMin(prev->ang_tolerance, sg->ang_tolerance)
+        : tpnMax(prev->ang_tolerance, sg->ang_tolerance));
     int k;
     for (k = 0; k < TPN_NAX; k++) {
         double t = (tpn.ang_mask & (1u << k)) ? atol : tol;
@@ -2077,8 +2091,8 @@ static int chainJoin(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tp
  * chain still follows every wiggle a CAM system or a scan leaves in its
  * points. Once the lines around it are queued as well the chain is laid
  * out again: at the middle of each line it takes the average of the
- * path over some way to both sides, as far as the G64 P tolerance lets
- * it. The weights leave a parabola as it is, so a bend is not cut. The
+ * path over some way to both sides, as far as the G64 P and E tolerances
+ * let it. The weights leave a parabola as it is, so a bend is not cut. The
  * idea, the weights and the arcs the lines stand for are from
  * greatEndian's planner tp3, tp3_run.c.
  *
@@ -2086,21 +2100,23 @@ static int chainJoin(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tp
  * average is no wider than those; elsewhere it is as wide as the
  * tolerance allows. What is queued always ends at rest on the last line,
  * and the lines are taken from the middle of the queue: the work of one
- * add does not grow with the length of the chain. */
+ * add does not grow with the length of the chain, only with the axes that
+ * move in it: one that stands still is its own average. */
 #define TPN_CL 128              /* lines held, a power of 2 */
 #define TPN_CL_SIDE 16          /* lines the average looks at to a side */
 #define TPN_CL_ADD 2            /* lines laid out again in one add */
 #define TPN_CL_USE 0.75         /* share of the tolerance it may take */
-#define TPN_CL_WIDE 300.0       /* the widest half width, in tolerances */
+#define TPN_CL_WIDE 300.0       /* a wide half width, in tolerances */
+#define TPN_CL_MORE 2.0         /* times that where it fits as it is */
 #define TPN_CL_SLOPE 0.4        /* change of the half width by the way */
 #define TPN_CL_EASY 2.0         /* bends up to this are easy, clHard() */
 
 typedef struct {
     double s, L;                /* where it starts along the chain, length */
-    double t[3];                /* direction */
-    double k[3];                /* bend of the arc it is the chord of */
-    double r[3];                /* what is left of the corner at its end */
-    double tol, want;
+    double t[TPN_NAX];          /* direction */
+    double k[TPN_NAX];          /* bend of the arc it is the chord of */
+    double r[TPN_NAX];          /* what is left of the corner at its end */
+    double tol, atol, want;
     double hf;                  /* as laid */
     double h;                   /* half width at its middle, < 0 not known */
 } tpn_cline;
@@ -2110,6 +2126,9 @@ typedef struct {
     int fin;                    /* the last line whose middle is final */
     int closed;                 /* no line will follow */
     unsigned add;               /* the add that brought the last line */
+    /* the axes that moved so far; one that joins in later stood still
+     * before, its t, k and r are zero there */
+    int nax, ax[TPN_NAX];
 } tpn_run_lines;
 /* the chain at the end of the queue, and the one before it while its last
  * lines are not final; g_r is the one worked on */
@@ -2206,12 +2225,13 @@ static double cut1(double z)
 static void clAverage(int j, double s, double h, double h1, double *d, double *t, double *kk)
 {
     tpn_cline const *l = cl(j);
-    int i, m, lo = tpnMax(g_cl.n - TPN_CL + 1, 0);
+    int i, m, n, lo = tpnMax(g_cl.n - TPN_CL + 1, 0);
     double x = s - l->s;
     while (j > lo && cl(j)->s > s - h) {
         j--;
     }
-    for (m = 0; m < 3; m++) {
+    for (n = 0; n < g_cl.nax; n++) {
+        m = g_cl.ax[n];
         if (d) {
             d[m] = -0.5 * x * (l->L - x) * l->k[m];
         }
@@ -2242,7 +2262,8 @@ static void clAverage(int j, double s, double h, double h1, double *d, double *t
             dr = h * (TPN_WM - ws(qb));
             tr = sb * (0.5 - w0(qb)) + h1 * (TPN_WM - w1(qb));
         }
-        for (m = 0; m < 3; m++) {
+        for (n = 0; n < g_cl.nax; n++) {
+            m = g_cl.ax[n];
             kk[m] += ck * l->k[m] + cr * l->r[m];
             if (d) {
                 d[m] += dk * l->k[m] + dr * l->r[m];
@@ -2254,25 +2275,34 @@ static void clAverage(int j, double s, double h, double h1, double *d, double *t
     }
 }
 
-static double norm3(double const *a)
+/* the length of a, by axis, in tolerances of line l */
+static double clNorm(tpn_cline const *l, double const *a)
 {
-    return sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    double lin = 0.0, ang = 0.0;
+    int n;
+    for (n = 0; n < g_cl.nax; n++) {
+        int m = g_cl.ax[n];
+        *((tpn.ang_mask & (1u << m)) ? &ang : &lin) += a[m] * a[m];
+    }
+    lin = sqrt(lin) / l->tol;
+    return ang > 0.0 && l->atol > 0.0 ? sqrt(lin * lin + ang / (l->atol * l->atol)) : lin;
 }
 
 /* how much of what a bend may take the average of half width h takes
  * along line j at the feed v */
 static double clHard(tpn_axlim const *ax, int j, double s, double h, double v)
 {
-    double a[3], b[3], c[3], x = 0.5 * cl(j)->L, hard = 0.0;
-    int i;
+    double a[TPN_NAX], b[TPN_NAX], c[TPN_NAX], x = 0.5 * cl(j)->L, hard = 0.0;
+    int i, n;
     clAverage(j, s - x, h, 0.0, 0, 0, a);
     clAverage(j, s, h, 0.0, 0, 0, b);
     clAverage(j, s + x, h, 0.0, 0, 0, c);
-    for (i = 0; i < 3; i++) {
+    for (n = 0; n < g_cl.nax; n++) {
+        i = g_cl.ax[n];
         double most = tpnMax(fabs(a[i]), tpnMax(fabs(b[i]), fabs(c[i])));
         double rate = tpnMax(fabs(b[i] - a[i]), fabs(c[i] - b[i])) / x;
         hard = tpnMax(hard, v * v * most / (0.5 * ax->acc[i]));
-        hard = tpnMax(hard, v * v * v * rate / (0.25 * ax->jerk[i]));
+        hard = tpnMax(hard, v * v * v * rate / (0.125 * ax->jerk[i]));
     }
     return hard;
 }
@@ -2282,13 +2312,13 @@ static double clHard(tpn_axlim const *ax, int j, double s, double h, double v)
 static double clOff(int j, double h)
 {
     tpn_cline const *l = cl(j);
-    double d[3], k[3], off = 0.0;
+    double d[TPN_NAX], k[TPN_NAX], off = 0.0;
     int i;
     for (i = 0; i < 3; i++) {
         clAverage(j, l->s + 0.5 * i * l->L, h, 0.0, d, 0, k);
-        off = tpnMax(off, norm3(d));
+        off = tpnMax(off, clNorm(l, d));
     }
-    return off / l->tol;
+    return off;
 }
 
 /* how wide the average may be at the middle s of line j: the start of
@@ -2330,9 +2360,13 @@ static int clWidth(tpn_axlim const *ax, int j)
         return 0;
     }
     if (clHard(ax, j, s, h, l->want) > TPN_CL_EASY) {
-        h = tpnMin(TPN_CL_WIDE * l->tol, room);
-        if (h > seen) {
+        double more = tpnMin(TPN_CL_MORE * TPN_CL_WIDE * l->tol, room);
+        if (more > seen) {
             return 0;
+        }
+        h = tpnMin(TPN_CL_WIDE * l->tol, room);
+        if (more > h && clOff(j, more) <= TPN_CL_USE) {
+            h = more;
         }
     }
     for (i = 0; i < 12 && (off = clOff(j, h)) > TPN_CL_USE; i++) {
@@ -2344,17 +2378,26 @@ static int clWidth(tpn_axlim const *ax, int j)
 
 static void clPush(tpn_seg const *sg)
 {
-    int i = g_cl.n++, m;
+    int i = g_cl.n++, k, m, n;
     tpn_cline *l = cl(i), *b;
     l->s = i ? cl(i - 1)->s + cl(i - 1)->L : 0.0;
     l->L = sg->geom.L;
     l->tol = sg->tolerance * TPN_TOL_SCALE;
+    l->atol = sg->ang_tolerance * TPN_TOL_SCALE;
     l->want = sg->vreq;
     l->h = -1.0;
     l->hf = 0.0;
-    for (m = 0; m < 3; m++) {
+    for (m = n = 0; m < TPN_NAX; m++) {
         l->t[m] = sg->geom.g.v[m];
         l->k[m] = l->r[m] = 0.0;
+        if (n < g_cl.nax && g_cl.ax[n] == m) {
+            n++;
+        } else if (l->t[m] != 0.0) {
+            for (k = g_cl.nax++; k > n; k--) {
+                g_cl.ax[k] = g_cl.ax[k - 1];
+            }
+            g_cl.ax[n++] = m;
+        }
     }
     if (i < 1) {
         return;
@@ -2365,16 +2408,19 @@ static void clPush(tpn_seg const *sg)
          * chord of, as far as that keeps within the tolerance */
         tpn_cline const *a = cl(i - 2);
         double high;
-        for (m = 0; m < 3; m++) {
+        for (n = 0; n < g_cl.nax; n++) {
+            m = g_cl.ax[n];
             b->k[m] = (b->t[m] - a->t[m]) / (a->L + b->L) + (l->t[m] - b->t[m]) / (b->L + l->L);
         }
-        high = 2.0 - 2.0 * norm3(b->k) * b->L * b->L / 8.0 / b->tol;
+        high = 2.0 - 2.0 * clNorm(b, b->k) * b->L * b->L / 8.0;
         high = tpnMax(0.0, tpnMin(1.0, high));
-        for (m = 0; m < 3; m++) {
+        for (n = 0; n < g_cl.nax; n++) {
+            m = g_cl.ax[n];
             b->k[m] *= high;
         }
         tpn_cline *c = cl(i - 2);
-        for (m = 0; m < 3; m++) {
+        for (n = 0; n < g_cl.nax; n++) {
+            m = g_cl.ax[n];
             c->r[m] = b->t[m] - c->t[m] - 0.5 * c->L * c->k[m] - 0.5 * b->L * b->k[m];
         }
     }
@@ -2438,11 +2484,11 @@ static void chainTake(tpn_seg *sg, tpn_blend const *b, tpn_lim lim, tpn_lim hi, 
  * the blends on both sides of it anew. */
 static int chainPlace(TP_STRUCT const *tp, tpn_axlim const *ax, int j, double h, double h1)
 {
-    int q = clQueue(j), m;
+    int q = clQueue(j), m, n;
     tpn_seg *sg = seg(q), *nx = seg(q + 1);
     tpn_seg const *pp = seg(q - 1);
     tpn_cline const *l = cl(j);
-    double d[3], t[3], kk[3];
+    double d[TPN_NAX], t[TPN_NAX], kk[TPN_NAX];
     tpn_vec P, T, K, p, dp, ddp, w;
     tpn_blend b0, b1;
     tpn_lim l0, hi0, l1, hi1, s0[TPN_NSUB], s1[TPN_NSUB];
@@ -2450,9 +2496,14 @@ static int chainPlace(TP_STRUCT const *tp, tpn_axlim const *ax, int j, double h,
     clAverage(j, l->s + 0.5 * l->L, h, h1, d, t, kk);
     tpnGeomEval(&sg->geom, 0.5 * sg->geom.L, &P, 0, 0);
     for (m = 0; m < TPN_NAX; m++) {
-        P.v[m] += m < 3 ? d[m] : 0.0;
-        T.v[m] = sg->geom.g.v[m] + (m < 3 ? t[m] : 0.0);
-        K.v[m] = m < 3 ? kk[m] : 0.0;
+        T.v[m] = sg->geom.g.v[m];
+        K.v[m] = 0.0;
+    }
+    for (n = 0; n < g_cl.nax; n++) {
+        m = g_cl.ax[n];
+        P.v[m] += d[m];
+        T.v[m] += t[m];
+        K.v[m] = kk[m];
     }
     blendEnd(&sg->bin, 0, &p, &dp, &ddp);
     tpnBlendInit(&b0, sg->bin.H, &p, &dp, &ddp, &P, &T, &K);
@@ -2580,7 +2631,7 @@ static void chainAverage(TP_STRUCT const *tp, tpn_axlim const *ax)
         g_cl.closed = 1;
         if (g_cl.n >= 2) {
             tpn_cline *c = cl(g_cl.n - 2);
-            for (m = 0; m < 3; m++) {
+            for (m = 0; m < TPN_NAX; m++) {
                 c->r[m] = cl(g_cl.n - 1)->t[m] - c->t[m] - 0.5 * c->L * c->k[m];
             }
         }
@@ -2589,7 +2640,7 @@ static void chainAverage(TP_STRUCT const *tp, tpn_axlim const *ax)
         if (g_cl.n == 0 || g_cl.closed) {
             g_cur ^= 1;
             g_r = &g_runs[g_cur];
-            g_cl.n = g_cl.fin = g_cl.closed = 0;
+            g_cl.n = g_cl.fin = g_cl.closed = g_cl.nax = 0;
             clPush(seg(tpn.q_len - 2));
         }
         clPush(sg);
