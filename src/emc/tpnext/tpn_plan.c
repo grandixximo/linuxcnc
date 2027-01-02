@@ -24,6 +24,9 @@
  * to one crossed in TPN_BLEND_CYCLES cycles */
 #define TPN_SIZE_TRIES 6
 #define TPN_BLEND_CYCLES 4.0
+/* a blend slower than this many of the smallest steps of the speed a
+ * brake into it can make is not landed on, joinMoves() */
+#define TPN_BLEND_STEPS 4.0
 
 /* A position synchronized move takes the trapezoid jerk whatever the
  * planner: it must follow the spindle, and a lower jerk only delays the
@@ -1825,6 +1828,13 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
     if (vr > 1e-6 && sg->sync != TC_SYNC_POSITION) {
         double best = TPN_BIG, hc = h;
         int found = 0, worse = 0;
+        /* A brake changes the speed by J dt^2 from one cycle to the next:
+         * it cannot end on a speed much lower than that, and would take
+         * what is left of its acceleration into the blend, where a rotary
+         * axis may turn many degrees a unit. A stop is met on the cycle. */
+        double least = TPN_BLEND_STEPS * tp->cycleTime * tp->cycleTime
+            * tpnMax(tpnEndLim(prev, 1, 0)->J, tpnEndLim(sg, 0, 0)->J);
+        least = tpnMin(least, 0.5 * vr);
         for (k = 0; k <= TPN_SIZE_TRIES; k++, hc *= 0.5) {
             tpn_lim lc = lim, subc[TPN_NSUB];
             if (hc < 1e-6) {
@@ -1840,7 +1850,7 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
                     subc[i] = sub[i];
                 }
             }
-            if (lc.V < 1e-6 || lc.A < 1e-9 || !reachable(segEnd(prev) - hc, lc.V)) {
+            if (lc.V < tpnMax(least, 1e-6) || lc.A < 1e-9 || !reachable(segEnd(prev) - hc, lc.V)) {
                 continue;
             }
             double t = cornerTime(prev, sg, hc, subc, vr);
