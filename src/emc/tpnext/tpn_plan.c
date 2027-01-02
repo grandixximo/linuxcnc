@@ -2552,6 +2552,9 @@ static void chainStub(TP_STRUCT const *tp, tpn_seg *sg)
         sg->lim_int_hi.A = tpnMin(sg->lim_int_hi.A, sg->lim_sub_hi[k].A);
         sg->lim_int_hi.J = tpnMin(sg->lim_int_hi.J, sg->lim_sub_hi[k].J);
     }
+    /* the lower acceleration takes no fewer cycles to let go */
+    sg->lim_int.J = tpnMin(sg->lim_int.J, sg->lim_int.A / (2.0 * tp->cycleTime));
+    sg->lim_int_hi.J = tpnMin(sg->lim_int_hi.J, sg->lim_int_hi.A / (2.0 * tp->cycleTime));
     tpn.A_lo = tpnMin(tpn.A_lo, sg->lim_int.A);
     tpn.J_lo = tpnMin(tpn.J_lo, sg->lim_int.J);
     if (tpn.slow_A < TPN_BIG) {
