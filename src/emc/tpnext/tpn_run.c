@@ -2310,6 +2310,9 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
     int fin = scale > 0.0 && finishStop(tp, &st, &jf);
     if (fin) {
         j = jf;
+    } else {
+        /* held or moved off it, the motion no longer fits the sequence */
+        db_n = db_i = 0;
     }
     tpn_next n;
     stepState(j, dt, &n);
