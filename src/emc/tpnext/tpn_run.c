@@ -2189,6 +2189,78 @@ static int deadbeatCross(int N, double dt, tpn_step const *st, double over)
     return 1;
 }
 
+int tpnStopRest(double S, double *d, int most)
+{
+    double dt = g_dt, v = tpn.cur_v, a = tpn.cur_a, s = 0.0, D = S - tpn.cur_s;
+    int n = 0, k, i = db_i, db = db_i < db_n && db_S == S;
+    if (!db && !(grid_on && grid_S == S)) {
+        return 0;
+    }
+    d[0] = 0.0;
+    while (db ? i < db_n : v > 1e-9 * g_A * dt || a < -1e-9 * g_J * dt) {
+        double j = db ? db_seq[i++] : gridJerk(v, a);
+        if (n >= most) {
+            return 0;
+        }
+        s += v * dt + 0.5 * a * dt * dt + j * dt * dt * dt / 6.0;
+        v += a * dt + 0.5 * j * dt * dt;
+        a += j * dt;
+        d[++n] = s;
+    }
+    /* not before it is on the curve that ends at S */
+    if (fabs(s - D) > 1e-9) {
+        return 0;
+    }
+    for (k = 0; k <= n; k++) {
+        d[k] = s - d[k];
+    }
+    return n;
+}
+
+/* The brake to a stop that the next move overlaps leaves that move some
+ * of the limits: how much is settled while the brake has not begun. A
+ * requested stop takes them in full. */
+static void softBrake(double scale, int rev)
+{
+    static double soft = 1.0;
+    int type0 = tpn.emcmotStatus->planner_type != 1;
+    double A = g_A, J = g_J, f = 1.0;
+    if (!rev && scale > 0.0 && tpn.q_len > 1 && seg(1)->stop_in && seg(1)->lap_in) {
+        f = seg(1)->lap_soft;
+        if (f < soft && grid_S == seg(1)->S0) {
+            g_J = J * f;
+            g_A = type0 ? A * f : A;
+            if (tpn.cur_a < 0.0 || tpn.cur_a > g_A
+                    || gridDist(tpn.cur_v, tpn.cur_a) > grid_S - tpn.cur_s) {
+                f = soft;
+            }
+        }
+    }
+    soft = f;
+    g_J = J * f;
+    g_A = type0 ? A * f : A;
+}
+
+/* during an overlap the next move has what the brake leaves it */
+static void lapLimit(tpn_step *st)
+{
+    tpn_lap_lim const *l = tpnLapLim();
+    if (l) {
+        st->V = tpnMin(st->V, l->V);
+        st->A = tpnMin(st->A, l->A);
+        st->J = tpnMin(st->J, l->J);
+        st->Jhi = tpnMin(st->Jhi, l->J);
+        st->exact = 0;
+    }
+}
+
+/* and slows down no harder than it leaves */
+static double lapJerk(double j, double dt)
+{
+    tpn_lap_lim const *l = tpnLapLim();
+    return l ? tpnMax(j, tpnMax(-l->Jd, (-l->Ad - tpn.cur_a) / dt)) : j;
+}
+
 /* Land a stop on a cycle boundary: once the controller rides the brake
  * curve into a stop close enough, replace the rest of the curve by a
  * deadbeat sequence and run it to its end unless the stop moves. */
@@ -2284,9 +2356,11 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
         gatherStep(tp, scale, stepping, rev, &st);
         keep_caps = 0;
     }
+    lapLimit(&st);
     if (st.exact) {
         g_A = st.A;
         g_J = st.J;
+        softBrake(scale, rev);
     }
     if (!tpn.track) {
         gridStart(&st);
@@ -2314,6 +2388,7 @@ void tpnAdvance(TP_STRUCT const *tp, double scale, int stepping)
         /* held or moved off it, the motion no longer fits the sequence */
         db_n = db_i = 0;
     }
+    j = lapJerk(j, dt);
     tpn_next n;
     stepState(j, dt, &n);
     /* the step again, with what the last ones lost to rounding */

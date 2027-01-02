@@ -17,7 +17,8 @@
 *
 *   This file holds the module interface and the queue bookkeeping;
 *   tpn_plan.c builds the queue, tpn_run.c is the per cycle controller,
-*   tpn_sync.c follows the spindle for G33 and G33.1 and tpn_geom.c
+*   tpn_sync.c follows the spindle for G33 and G33.1, tpn_lap.c begins a
+*   move while the one before it still brakes to a stop, and tpn_geom.c
 *   holds the geometry.
 *
 * License: GPL Version 2
@@ -152,6 +153,7 @@ static void queueReset(TP_STRUCT * const tp)
     tpn.jmoves = 0;
     tpnSyncReset();
     tpnRunReset();
+    tpnLapReset();
     tpnEnvReset();
     tp->goalPos = tp->currentPos;
     tp->done = 1;
@@ -445,7 +447,7 @@ int tpSetDout(TP_STRUCT * const tp, int index, unsigned char start, unsigned cha
 int tpIsMoving(TP_STRUCT const * const tp)
 {
     (void)tp;
-    return tpn.cur_v > 1e-9 || fabs(tpn.cur_a) > 1e-9 || tpnTapMoving();
+    return tpn.cur_v > 1e-9 || fabs(tpn.cur_a) > 1e-9 || tpnTapMoving() || tpnLapOn();
 }
 
 static void reown(TP_STRUCT * const tp, int rev);
@@ -985,7 +987,7 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
         return TP_ERR_WAITING;
     }
 
-    if (tp->aborting && tpn.cur_v <= 0.0 && tpn.cur_a == 0.0 && !tpnTapMoving()) {
+    if (tp->aborting && tpn.cur_v <= 0.0 && tpn.cur_a == 0.0 && !tpnTapMoving() && !tpnLapOn()) {
         /* stopped inside a point-to-point move: the machine is where the
          * joints put it, which motion found from them last cycle, not on
          * the chord, and the joints stay where they are */
@@ -1011,6 +1013,21 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
             return TP_ERR_WAITING;
         }
     }
+    if (!rev && !stepping && !tp->pausing && !tp->aborting && seg(0)->active
+            && tpn.emcmotStatus->net_feed_scale > 0.0) {
+        /* the next move begins while the last ones still brake */
+        int m = tpnLapStart();
+        if (m > 0) {
+            tpn.cur_s = seg(m)->S0;
+            tpn.cur_v = tpn.cur_a = tpn.cur_j = 0.0;
+            for (; m > 0; m--) {
+                activate(tp, seg(0));
+                popFront(tp);
+            }
+            tpn.cur_s_lo = 0.0;
+            tpnRunReset();
+        }
+    }
     /* moves the controller has left */
     while (!rev && tpn.q_len > 1 && tpn.cur_s >= ownedEnd(seg(0))) {
         if (finish(seg(0))) {
@@ -1018,7 +1035,7 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
         }
         popFront(tp);
     }
-    if (!rev && tpn.q_len == 1 && tpn.cur_s >= segEnd(seg(0)) && tpn.cur_v <= 0.0) {
+    if (!rev && tpn.q_len == 1 && tpn.cur_s >= segEnd(seg(0)) && tpn.cur_v <= 0.0 && !tpnLapOn()) {
         if (finish(seg(0))) {
             return TP_ERR_WAITING;
         }
@@ -1068,8 +1085,10 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
 
     tpn_vec p, d1;
     poseAt(tpn.cur_s, &p, &d1);
+    double vlap = tpnLapOn() ? tpnLapCycle(&p) : 0.0;
     tpnPoseFromVec(&tp->currentPos, &p);
     updateStatus(tp, &d1);
+    tpn.emcmotStatus->current_vel = tpnMax(tpn.emcmotStatus->current_vel, vlap);
     return TP_ERR_OK;
 }
 

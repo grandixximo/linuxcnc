@@ -130,6 +130,10 @@ typedef struct {
     double h_in;            /* blend half length at the start, 0 = none */
     double h_out;           /* blend half length at the end */
     int stop_in;            /* motion stops at the start */
+    /* that stop may overlap with this move, and the share of its jerk the
+     * brake is then run at, tpnLapGain() */
+    int lap_in;
+    double lap_soft;
     tpn_blend bin;          /* blend with the previous move */
     tpn_lim lim_bin;        /* smallest limits over the blend */
     tpn_lim lim_sub[TPN_NSUB];  /* limits of each part of the blend */
@@ -269,6 +273,8 @@ double tpnHumpTime(double va, double vb, double vtop, double D, double Aa, doubl
  * cycle by cycle controller has headroom to follow the curve; a stop
  * inside a piece with exact limits is braked in full, see gridDist() */
 #define TPN_BRAKE_SCALE 0.97
+/* share of a tolerance that is used */
+#define TPN_TOL_SCALE 0.98
 /* queue builds kept that lowered the limits of the end of the queue */
 #define TPN_GENS 32
 
@@ -549,6 +555,24 @@ void tpnSyncOverrun(TP_STRUCT * const tp);
 enum { TPN_TAP_RUN, TPN_TAP_PLACE, TPN_TAP_STOPPED };
 int tpnTapCycle(TP_STRUCT * const tp, tpn_seg *sg, double *u, double *v, double *a);
 int tpnTapMoving(void);
+
+/* overlap of a stop with the move after it, tpn_lap.c */
+/* limits of the next move meanwhile: speed, acceleration and jerk, and
+ * the deceleration and the jerk that ends a speed-up */
+typedef struct {
+    double V, A, Ad, J, Jd;
+} tpn_lap_lim;
+void tpnLapReset(void);
+int tpnLapOn(void);
+/* those of this cycle, 0 without an overlap */
+tpn_lap_lim const *tpnLapLim(void);
+double tpnLapGain(tpn_seg const *prev, tpn_seg const *sg, double *soft);
+int tpnLapStart(void);
+double tpnLapCycle(tpn_vec *p);
+/* What is left to the stop at S now and after each cycle of the brake to
+ * it, in d: returns how many cycles, 0 if it takes more than most or is
+ * not settled yet; tpn_run.c */
+int tpnStopRest(double S, double *d, int most);
 
 /* per cycle controller, tpn_run.c */
 void tpnRunReset(void);

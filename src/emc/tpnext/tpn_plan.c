@@ -18,7 +18,6 @@
  * piece are approximate: curved pieces, blends, and any the joints bound */
 #define TPN_LIMIT_SCALE 0.99
 /* fraction of the blend tolerance the blend may use */
-#define TPN_TOL_SCALE 0.98
 #define TPN_DEV_SAMPLES 16
 #define TPN_DEV_REFINE 14
 /* blend sizes tried below the tolerance, each half the one before, down
@@ -1726,13 +1725,20 @@ static double cornerTime(tpn_seg const *prev, tpn_seg const *sg, double h, tpn_l
     return tb + sideTime(Vin, vr, A, J, Din) + sideTime(Vout, vr, A, J, Dout);
 }
 
+/* a stop for want of a faster blend, which sg may overlap with */
+static void stopAt(tpn_seg *sg, tpn_seg const *prev)
+{
+    sg->stop_in = sg->lap_in = 1;
+    tpnLapGain(prev, sg, &sg->lap_soft);
+}
+
 static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, tpn_seg *sg)
 {
     int stop = 0;
     sg->S0 = segEnd(prev);
     sg->h_in = 0.0;
     prev->h_out = 0.0;
-    sg->stop_in = 0;
+    sg->stop_in = sg->lap_in = 0;
 
     if (prev->term_cond == TC_TERM_COND_STOP || prev->term_cond == TC_TERM_COND_EXACT) {
         stop = 1;
@@ -1793,7 +1799,7 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
             blendBuild(prev, sg, h, &b);
         }
         if (k == 40) {
-            sg->stop_in = 1;
+            stopAt(sg, prev);
             return;
         }
     }
@@ -1856,8 +1862,9 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
         }
         /* and a stop at the corner, which is also all that is left when no
          * blend can be reached */
-        if (!found || cornerTime(prev, sg, 0.0, 0, vr) < 0.99 * best) {
-            sg->stop_in = 1;
+        double soft;
+        if (!found || cornerTime(prev, sg, 0.0, 0, vr) - tpnLapGain(prev, sg, &soft) < 0.99 * best) {
+            stopAt(sg, prev);
             return;
         }
     }
@@ -1902,7 +1909,7 @@ static void joinMoves(TP_STRUCT const *tp, tpn_axlim const *ax, tpn_seg *prev, t
         }
     }
     if (lim.V < 1e-6 || lim.A < 1e-9 || !reachable(segEnd(prev) - h, lim.V)) {
-        sg->stop_in = 1;
+        stopAt(sg, prev);
         return;
     }
     sg->h_in = h;
@@ -2065,7 +2072,7 @@ int tpnAddSegment(TP_STRUCT * const tp, tpn_seg *sg, int canon_type, double vel,
     sg->vlimit_scale = sg->sync == TC_SYNC_POSITION ? 0.0 : vlimit_scale;
     sg->vlimit_bin = 0.0;
     sg->h_in = sg->h_out = 0.0;
-    sg->stop_in = 0;
+    sg->stop_in = sg->lap_in = 0;
     sg->active = 0;
     sg->exact = 0;
     sg->A0 = sg->C0 = sg->J0 = 0.0;
